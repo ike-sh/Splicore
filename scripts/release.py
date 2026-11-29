@@ -303,7 +303,7 @@ def qualify(out, target, evidence_dir=None):
     directory.mkdir(parents=True, exist_ok=True)
     env = goenv(target)
     env["SPLICORE_RUNTIME_BINARY"] = str(binary)
-    summary = {"snell-interop": qualify_snell(binary, meta, target, env, directory)}
+    summary = {}
     persistence_evidence = directory / "persistence"
     persistence_evidence.mkdir(exist_ok=True)
     env["SPLICORE_PERSISTENCE_EVIDENCE"] = str(persistence_evidence)
@@ -321,6 +321,10 @@ def qualify(out, target, evidence_dir=None):
             env.update(TMPDIR=runtime_tmp, GOTMPDIR=runtime_tmp)
         else:
             env.update(TEMP=runtime_tmp, TMP=runtime_tmp, GOTMPDIR=runtime_tmp)
+        # Existing-state startup creates a private read-only witness snapshot
+        # under the Core's OS temp directory. Like the Go process tests, the
+        # Snell process matrix must not inherit an ambient Windows 8.3 alias.
+        summary["snell-interop"] = qualify_snell(binary, meta, target, env, directory)
         for profile, tags in (("default", []), ("full", ["-tags=" + TAGS])):
             for action in ("build", "vet", "test"):
                 args = ["go", action, "-mod=readonly"]

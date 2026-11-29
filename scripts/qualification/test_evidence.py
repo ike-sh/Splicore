@@ -81,6 +81,54 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(life[4], dict(base, kind='stage_error'))
             self.assertEqual(matrix['trials'], [dict(base, address_kind='ipv4', transport='tcp', outcome='NOT_EXECUTED')])
 
+    def test_windows_snell_uses_owned_runtime_temp_before_start(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            target = 'windows-amd64'
+            out = root/'out'
+            binary = out/target/'splicore.exe'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'fixture-only release identity')
+            meta = {'commit': 'a'*40, 'binary_sha256': release.digest(binary.read_bytes())}
+            release.save(out/target/'build.json', meta)
+            peer_vars = ('SPLICORE_VLESS_ENCRYPTION_REFERENCE', 'SPLICORE_XHTTP_H3_REFERENCE',
+                         'SPLICORE_PHASE34_WG_REFERENCE', 'SPLICORE_PHASE34_XRAY_REFERENCE')
+            ambient = str(root/'synthetic-short-alias')
+            scopes = []
+
+            def scratch(env):
+                path = Path(env['TEMP'])
+                self.assertNotEqual(str(path), ambient)
+                self.assertEqual(env['TEMP'], env['TMP'])
+                self.assertEqual(env['TMP'], env['GOTMPDIR'])
+                self.assertEqual(path.parent, out/'runtime-tmp')
+                self.assertEqual(path, path.resolve(strict=True))
+                self.assertTrue(path.is_dir())
+                scopes.append(path)
+
+            def peer(binary_arg, meta_arg, target_arg, env, output):
+                self.assertEqual((binary_arg, meta_arg, target_arg), (binary, meta, target))
+                scratch(env)
+                return {'result': 'PASS'}
+
+            def go(args, env, folder, stage):
+                self.assertEqual(len(scopes) > 0, True)
+                scratch(env)
+                return {'result': 'PASS'}
+
+            with (patch.dict(os.environ, dict.fromkeys(peer_vars, str(binary))),
+                  patch.object(release, 'native_target', return_value=target),
+                  patch.object(release, 'identity', return_value={'commit': meta['commit']}),
+                  patch.object(release, 'goenv', return_value={'TEMP': ambient, 'TMP': ambient}),
+                  patch.object(release, 'qualify_snell', side_effect=peer),
+                  patch.object(release, 'run_logged', side_effect=go),
+                  patch.object(release, 'check_behavior')):
+                release.qualify(out, target, root/'raw')
+            self.assertEqual(len(scopes), 7)
+            self.assertEqual(len(set(scopes)), 1)
+            self.assertFalse(scopes[0].exists())
+            self.assertTrue(json.loads((out/target/'qualification.json').read_bytes())['all_native_gates_passed'])
+
     def test_injected_exit_and_public_projection(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
