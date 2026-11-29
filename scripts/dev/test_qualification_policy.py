@@ -31,6 +31,11 @@ BASE = [
     *RUNTIME_CASES,
     *MANAGED_SOCKS5_UDP_CASES,
     *MANAGED_HTTP_CASES,
+    'internal/splicore/application/TestSnellManagedBindingPSKRotation',
+    'internal/splicore/application/TestSnellRotationUnverifiedStorageLeavesListenersClosed',
+    'internal/splicore/application/TestSnellManagedTCPOnlyNodeExport',
+    'internal/splicore/nodeimport/TestSnellPinnedBaseExport',
+    'internal/splicore/nodeimport/TestSnellPinnedImportSelectorsAndUDP',
     'protocol/vless/encryption/TestPinnedReferenceRawMatrix',
 ]
 
@@ -45,6 +50,17 @@ class QualificationTests(unittest.TestCase):
             else:
                 tests[BASE[-1]] = action
             with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, 'required behaviors'):
+                validate(ROOT, {'tests': tests}, 'linux-amd64', 'default')
+
+    def test_missing_or_skipped_snell_rotation_cannot_pass(self):
+        name = 'internal/splicore/application/TestSnellManagedBindingPSKRotation'
+        for action in ('missing', 'skip', 'fail'):
+            tests = dict.fromkeys(BASE, 'pass')
+            if action == 'missing':
+                del tests[name]
+            else:
+                tests[name] = action
+            with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, name):
                 validate(ROOT, {'tests': tests}, 'linux-amd64', 'default')
 
     def test_unknown_skip_rejects_a_successful_go_exit(self):

@@ -874,6 +874,19 @@ def delta_check(before, after, rows, good):
     return {"counters": diff, "minimum_or_exact_for_negative": required, "pass": valid}
 
 
+ACTIVE_COUNTERS = ("sessions_active", "tcp_sessions_active", "udp_sessions_active")
+
+
+def fully_stopped(stop):
+    return (stop.get("started") is True and stop.get("already_exited") is False
+            and stop.get("graceful_cli_exit") == stop.get("returncode") == 0
+            and not any(stop.get(key) for key in ("graceful_timeout", "terminate", "kill")))
+
+
+def sessions_idle(snapshot):
+    return all(snapshot[scope][name] == 0 for scope in ("inbound", "binding") for name in ACTIVE_COUNTERS)
+
+
 def run_case(case, bins, pub, scratch, raw, lifecycle):
     peer, cv, _, sv = case
     cid = B.ident(case)
@@ -930,15 +943,16 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
                 publish_process(cp)
         after = core.stats(phase+"-stats-after")
         delta = delta_check(before, after, rows, good)
-        all_ok &= delta["pass"]
-        event(phase, "binding_stats", before=before, after=after, delta=delta)
+        idle = sessions_idle(before) and sessions_idle(after)
+        all_ok &= delta["pass"] and idle
+        event(phase, "binding_stats", before=before, after=after, delta=delta, idle=idle)
 
     def graceful(phase):
         nonlocal all_ok
         stop = core.close()
         publish_process(core.process)
         rebind = B.check_rebind("tcp", B.LO4, backend)
-        check = stop.get("graceful_cli_exit") == stop.get("returncode") == 0 and rebind["rebound"]
+        check = fully_stopped(stop) and rebind["rebound"]
         event(phase, "core_cleanup", pass_check=check, process=stop, port_rebind=rebind)
         all_ok &= check
         return check
@@ -995,6 +1009,8 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
             if getattr(core, "process", None) is not None and core.process.alive():
                 graceful("final")
             elif getattr(core, "process", None) is not None:
+                all_ok = False
+                event("final", "core_not_alive_before_shutdown")
                 publish_process(core.process)
         except SecurityStop as exc:
             all_ok = False
@@ -1073,7 +1089,7 @@ def run_reverse(case, bins, pub, scratch, raw):
             finally:
                 if hasattr(core, "process"):
                     clean = core.close()
-                    good &= clean.get("graceful_cli_exit") == clean.get("returncode") == 0
+                    good &= fully_stopped(clean)
                     publish("client_cleanup", **clean)
                     publish_process(core.process)
     except SecurityStop as exc:
