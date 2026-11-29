@@ -116,7 +116,8 @@ def shared_helpers():
                     return {"kind": kind, "host": host, "port": port, "rebound": True}
             except OSError as exc:
                 if time.monotonic() >= until:
-                    return {"kind": kind, "host": host, "port": port, "rebound": False, "error": error(exc)}
+                    return {"kind": kind, "host": host, "port": port, "rebound": False, "error": error(exc),
+                            "errno": exc.errno, "winerror": getattr(exc, "winerror", None)}
                 time.sleep(.05)
 
 
@@ -957,7 +958,7 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
         all_ok &= check
         return check
 
-    stage = "setup"
+    stage, step = "setup", "setup"
     try:
         with B.listen("tcp") as lease:
             backend = lease.getsockname()[1]
@@ -967,34 +968,45 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
             Core.__init__(core, cmd, scratch)
         core.managed(backend, tap.port, sv, psk)
         B.wait_tcp(core.process, backend)
-        stage = "export-correct"
+        stage, step = "export-correct", "export"
         old = core.export(peer, sv, tap.port, psk, stage)
         event(stage, "export", **old[2])
+        step = "application"
         mini(stage, psk, old, True)
-        stage = "manual-wrong"
+        stage, step = "manual-wrong", "application"
         mini(stage, wrong, None, False)
         if lifecycle:
-            stage = "restart-correct"
+            stage, step = "restart-correct", "stop_and_rebind"
             if not graceful(stage):
                 raise RuntimeError("original process did not shut down normally and release its TCP listener")
+            step = "restore_start"
             restore = Commands(bins, scratch / "core-restored", pub / "core-restored", psks)
             core.launch(restore, core.config)
+            event(stage, "checkpoint", step=step)
+            step = "restore_listener"
             B.wait_tcp(core.process, backend)
+            event(stage, "checkpoint", step=step)
+            step = "restore_export"
             current = core.export(peer, sv, tap.port, psk, stage)
+            event(stage, "checkpoint", step=step)
+            step = "restore_identity"
             if old[0] != current[0]:
                 raise ValueError("restored unchanged binding produced different export fragment")
             event(stage, "same_state_restore", same_inbound_id=core.inbound_id, same_binding_id=core.binding_id,
                   same_export_sha256=current[2]["sha256"], same_listener_port=backend)
+            step = "application"
             mini(stage, psk, current, True)
-            stage = "rotation-old"
+            stage, step = "rotation-old", "rotation_apply"
             tx = core.rotate(rotated)
             event(stage, "rotation_committed", transaction=tx)
+            step = "application"
             mini(stage, psk, old, False)
-            stage = "rotation-new"
+            stage, step = "rotation-new", "export"
             new = core.export(peer, sv, tap.port, rotated, stage)
             if new[0] == old[0]:
                 raise ValueError("rotation produced an unchanged secret fragment")
             event(stage, "export", **new[2])
+            step = "application"
             mini(stage, rotated, new, True)
     except SecurityStop as exc:
         all_ok = False
@@ -1003,7 +1015,7 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
     except Exception as exc:
         all_ok = False
         detail = {"type": type(exc).__name__, "message": sanitize(str(exc), psks)}
-        event(stage, "stage_error", error=detail)
+        event(stage, "stage_error", step=step, error=detail)
     finally:
         try:
             if getattr(core, "process", None) is not None and core.process.alive():

@@ -537,6 +537,49 @@ SNELL_PHASES = ('export-correct', 'manual-wrong', 'restart-correct', 'rotation-o
                 'native-correct', 'native-wrong')
 
 
+SNELL_STEPS = ('setup', 'export', 'application', 'stop_and_rebind', 'restore_start',
+               'restore_listener', 'restore_export', 'restore_identity', 'rotation_apply')
+SNELL_ERRORS = ('OSError', 'TimeoutError', 'PermissionError', 'FileNotFoundError',
+                'ValueError', 'RuntimeError', 'KeyError', 'ConnectionRefusedError')
+
+
+def snell_lifecycle_event(event, phase):
+    kind = event.get('kind')
+    if phase not in (*SNELL_PHASES, 'setup', 'final') or kind not in (
+        'core_cleanup', 'core_not_alive_before_shutdown', 'checkpoint', 'stage_error', 'binding_stats',
+    ):
+        return None
+    row = {'case': event['case'], 'phase': phase, 'kind': kind}
+
+    def add_typed(source, fields, convert):
+        if isinstance(source, dict):
+            for key in fields:
+                val = source.get(key)
+                if convert(val):
+                    row[key] = val
+
+    if kind == 'core_cleanup':
+        add_typed(event, ('pass_check',), lambda v: type(v) is bool)
+        proc = event.get('process')
+        add_typed(proc, ('started', 'already_exited', 'graceful_timeout', 'terminate', 'kill'), lambda v: type(v) is bool)
+        value_is_code = lambda v: type(v) is int and -(1 << 31) <= v < 1 << 32
+        add_typed(proc, ('graceful_cli_exit', 'returncode'), value_is_code)
+        rebind = event.get('port_rebind')
+        add_typed(rebind, ('rebound',), lambda v: type(v) is bool)
+        add_typed(rebind, ('errno', 'winerror'), value_is_code)
+    elif kind in ('checkpoint', 'stage_error'):
+        if event.get('step') in SNELL_STEPS:
+            row['step'] = event['step']
+        error = event.get('error')
+        if isinstance(error, dict) and error.get('type') in SNELL_ERRORS:
+            row['error_type'] = error['type']
+    elif kind == 'binding_stats':
+        add_typed(event, ('idle',), lambda v: type(v) is bool)
+        if isinstance(event.get('delta'), dict) and type(event['delta'].get('pass')) is bool:
+            row['binding_delta_pass'] = event['delta']['pass']
+    return row
+
+
 def snell_matrix(folder):
     summary = read_json(folder / 'summary.json') or {}
     raw = folder / 'results.jsonl'
@@ -549,7 +592,7 @@ def snell_matrix(folder):
             cases[name] = {k: values[k] for k in SNELL_OUTCOMES if type(values.get(k)) is int and 0 <= values[k] <= 30}
             if type(values.get('checks_pass')) is bool:
                 cases[name]['checks_pass'] = values['checks_pass']
-    rows = []
+    rows, lifecycle = [], []
     with raw.open('rb') as stream:
         # Qualification has exactly 252 payload outcomes; bound failure processing too.
         for _ in range(512):
@@ -564,6 +607,8 @@ def snell_matrix(folder):
                 continue
             phase, outcome = event.get('phase'), event.get('outcome')
             kind, addr = event.get('transport'), event.get('address_kind')
+            if len(lifecycle) < 128 and (observation := snell_lifecycle_event(event, phase)) is not None:
+                lifecycle.append(observation)
             if phase not in SNELL_PHASES or outcome not in SNELL_OUTCOMES or kind not in ('tcp', 'udp') or addr not in ('ipv4', 'ipv6', 'domain'):
                 continue
             row = {'case': event['case'], 'phase': phase, 'outcome': outcome, 'transport': kind, 'address_kind': addr}
@@ -584,7 +629,7 @@ def snell_matrix(folder):
                 row['target_ingress'] = event['target_ingress']
             # Never serialize diagnostic strings, command/config content, or raw wire data.
             rows.append(row)
-    return {'schema': 1, 'passed': summary.get('passed') is True, 'cases': cases, 'trials': rows}
+    return {'schema': 1, 'passed': summary.get('passed') is True, 'cases': cases, 'trials': rows, 'lifecycle': lifecycle}
 
 
 def performance_summary(path):

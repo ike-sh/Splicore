@@ -49,6 +49,38 @@ def run_fixture(private):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_snell_restart_telemetry_projects_only_typed_fields(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            case = 'mihomo-v6--splicore-v6'
+            base = dict(case=case, phase='restart-correct')
+            hidden = {'private_path': MARKER, 'psk': MARKER, 'error': {'message': MARKER}}
+            records = [
+                dict(base, kind='core_cleanup', pass_check=False, process=dict(hidden, started=True,
+                     already_exited=False, graceful_cli_exit=0, returncode=0, graceful_timeout=False),
+                     port_rebind=dict(hidden, rebound=False, winerror=10048, errno=10048)),
+                dict(base, kind='stage_error', step='stop_and_rebind', error={'type': 'RuntimeError', 'message': MARKER}),
+                dict(base, kind='checkpoint', step='restore_start', **hidden),
+                dict(base, kind='binding_stats', idle=True, delta={'pass': False, 'private_path': MARKER}, **hidden),
+                dict(base, kind='stage_error', step=MARKER, error={'type': MARKER, 'message': MARKER}),
+                dict(base, kind=MARKER),
+                dict(base, phase=MARKER, kind='stage_error'),
+                dict(base, address_kind='ipv4', transport='tcp', outcome='NOT_EXECUTED', **hidden),
+            ]
+            (root/'results.jsonl').write_text(''.join(json.dumps(line)+'\n' for line in records), encoding='utf-8')
+            matrix = evidence.snell_matrix(root)
+            self.assertNotIn(MARKER, json.dumps(matrix))
+            life = matrix['lifecycle']
+            self.assertEqual(len(life), 5)
+            self.assertEqual(life[0], dict(base, kind='core_cleanup', pass_check=False, started=True,
+                                  already_exited=False, graceful_cli_exit=0, returncode=0, graceful_timeout=False,
+                                  rebound=False, winerror=10048, errno=10048))
+            self.assertEqual(life[1], dict(base, kind='stage_error', step='stop_and_rebind', error_type='RuntimeError'))
+            self.assertEqual(life[2], dict(base, kind='checkpoint', step='restore_start'))
+            self.assertEqual(life[3], dict(base, kind='binding_stats', idle=True, binding_delta_pass=False))
+            self.assertEqual(life[4], dict(base, kind='stage_error'))
+            self.assertEqual(matrix['trials'], [dict(base, address_kind='ipv4', transport='tcp', outcome='NOT_EXECUTED')])
+
     def test_injected_exit_and_public_projection(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
