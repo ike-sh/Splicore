@@ -40,6 +40,16 @@ credential-bearing configuration. See the [profile limits](../protocol/SNELL.md)
 `qualification_policy.py` enforces required traffic, lifecycle, safety,
 interop and persistence identities and records approved skip reasons.
 
+For a local native `python scripts/release.py qualify --target <target>` run,
+omitting `--evidence-dir` allocates a unique private directory under the
+resolved OS temporary directory. The command prints the evidence path and
+keeps it after success or failure. To choose a location (or if the OS temporary
+path resolves inside a source checkout), pass `--evidence-dir` with a directory
+outside source checkouts. This does not change `--output`, the target's
+`qualification.json`, package layout, or the temporary runtime directory used
+for Windows state reopen tests. Official CI still supplies its explicit
+`RUNNER_TEMP` evidence layout.
+
 Persistence qualification requires `TestCommitWitnessFailClosed`,
 `TestCommitWitnessLegacyLifecycle`, and `TestPersistenceReliability` in every
 native Default, Full, and Race profile. The witness gates exercise the

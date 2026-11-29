@@ -290,6 +290,37 @@ def qualify_snell(binary, meta, target, env, directory):
     return stage
 
 
+def qualification_evidence_path(path):
+    try:
+        path = path.resolve()
+    except (OSError, RuntimeError) as error:
+        raise RuntimeError("cannot resolve qualification evidence path") from error
+    root = ROOT.resolve()
+    # A filesystem anchor may have an unrelated .git marker (e.g. the WSL
+    # image root). Treat it as a project checkout only with a source marker,
+    # as in the standalone Snell guard. Non-anchor Git roots are all excluded.
+    require(path != root and root not in path.parents and not any(
+        (parent / ".git").exists() and (parent != Path(parent.anchor) or (parent / "go.mod").is_file())
+        for parent in (path, *path.parents)
+    ), "qualification evidence must be outside a source checkout; use --evidence-dir")
+    return path
+
+
+def qualification_evidence_directory(evidence_dir, target):
+    if evidence_dir is None:
+        parent = qualification_evidence_path(Path(tempfile.gettempdir()))
+        # Retain the private directory even on failure. Unlike runtime scratch,
+        # the matrix, raw stage logs and persistence evidence are deliverables.
+        return Path(tempfile.mkdtemp(prefix=f"splicore-qualification-{target}-", dir=parent))
+    directory = qualification_evidence_path(evidence_dir)
+    for name in ("snell-interop-matrix", "persistence"):
+        child = directory / name
+        require(qualification_evidence_path(child) == child,
+                "qualification evidence subdirectories must not be aliases")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory
+
+
 def qualify(out, target, evidence_dir=None):
     require(target == native_target(), "qualification must run natively")
     for name in ("SPLICORE_VLESS_ENCRYPTION_REFERENCE", "SPLICORE_XHTTP_H3_REFERENCE", "SPLICORE_PHASE34_WG_REFERENCE", "SPLICORE_PHASE34_XRAY_REFERENCE"):
@@ -299,8 +330,8 @@ def qualify(out, target, evidence_dir=None):
     require(meta["commit"] == identity()["commit"], "qualification source differs from build")
     binary = out / target / ("splicore.exe" if target.startswith("windows") else "splicore")
     require(digest(binary.read_bytes()) == meta["binary_sha256"], "qualification binary changed")
-    directory = evidence_dir if evidence_dir is not None else out / "qualification" / target
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = qualification_evidence_directory(evidence_dir, target)
+    print(f"Qualification evidence directory: {directory}", flush=True)
     env = goenv(target)
     env["SPLICORE_RUNTIME_BINARY"] = str(binary)
     summary = {}
