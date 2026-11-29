@@ -20,7 +20,7 @@ MIB = 1024 * 1024
 ARTIFACT_LIMIT = 24 * MIB
 FILE_LIMIT = 2 * MIB
 FILE_COUNT = 512
-STAGE = r'(?:release-build|(?:default|full)-(?:build|vet|test)|race(?:-test)?|product-smoke)'
+STAGE = r'(?:release-build|(?:default|full)-(?:build|vet|test)|race(?:-test)?|product-smoke|snell-interop)'
 NAME = r'[A-Za-z0-9_.:@/+%\[\]=-]{1,400}'
 STAMP = r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,12})?(?:Z|[+-]\d\d:\d\d)'
 ENDPOINT = r'(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|192\.0\.2\.29|\[2001:db8::29\]):\d{1,5}'
@@ -520,6 +520,7 @@ def peer_logs(root):
 def peer_identity(reference, compiler):
     pinned = read_json(reference / 'REFERENCE_MANIFEST.json') or {}
     sources = dict(xray=read_json(reference / 'xray/reference.json'), snell=pinned.get('snell'),
+                   mihomo=pinned.get('mihomo'), sing_box=pinned.get('sing-box'),
                    wireguard=pinned.get('wireguard'), windows_race_toolchain=read_json(compiler / 'toolchain.json'))
     fields = {'version': r'v[\d.]+', 'binary_sha256': r'[a-f0-9]{64}', 'archive_sha256': r'[a-f0-9]{64}',
               'sha256': r'[a-f0-9]{64}', 'source': r'scripts/dev/wireguard-peer',
@@ -528,6 +529,62 @@ def peer_identity(reference, compiler):
     return {name: {field: value[field] for field, pattern in fields.items()
                    if isinstance(value.get(field), str) and re.fullmatch(pattern, value[field])}
             for name, value in sources.items() if isinstance(value, dict)}
+
+
+SNELL_CASE = r'(?:mihomo|sing-box|splicore)-v[456]--(?:mihomo|sing-box|splicore)-v[456]'
+SNELL_OUTCOMES = ('PASS', 'FAIL', 'NOT_EXECUTED')
+SNELL_PHASES = ('export-correct', 'manual-wrong', 'restart-correct', 'rotation-old', 'rotation-new',
+                'native-correct', 'native-wrong')
+
+
+def snell_matrix(folder):
+    summary = read_json(folder / 'summary.json') or {}
+    raw = folder / 'results.jsonl'
+    if not raw.is_file() or not plain_file(raw):
+        return None
+    cases = {}
+    case_data = summary.get('cases')
+    for name, values in (case_data.items() if isinstance(case_data, dict) else ()):
+        if re.fullmatch(SNELL_CASE, name) and isinstance(values, dict):
+            cases[name] = {k: values[k] for k in SNELL_OUTCOMES if type(values.get(k)) is int and 0 <= values[k] <= 30}
+            if type(values.get('checks_pass')) is bool:
+                cases[name]['checks_pass'] = values['checks_pass']
+    rows = []
+    with raw.open('rb') as stream:
+        # Qualification has exactly 252 payload outcomes; bound failure processing too.
+        for _ in range(512):
+            data = stream.readline(32769)
+            if not data or len(data) > 32768:
+                break
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or not re.fullmatch(SNELL_CASE, str(event.get('case', ''))):
+                continue
+            phase, outcome = event.get('phase'), event.get('outcome')
+            kind, addr = event.get('transport'), event.get('address_kind')
+            if phase not in SNELL_PHASES or outcome not in SNELL_OUTCOMES or kind not in ('tcp', 'udp') or addr not in ('ipv4', 'ipv6', 'domain'):
+                continue
+            row = {'case': event['case'], 'phase': phase, 'outcome': outcome, 'transport': kind, 'address_kind': addr}
+            for name in ('request_sha256', 'expected_reply_sha256'):
+                val = event.get(name)
+                if isinstance(val, str) and re.fullmatch(r'[a-f0-9]{64}', val):
+                    row[name] = val
+            trace = event.get('trace')
+            if isinstance(trace, dict) and type(trace.get('response_bytes')) is int and 0 <= trace['response_bytes'] <= 65535:
+                row['response_bytes'] = trace['response_bytes']
+                val = trace.get('response_sha256')
+                if isinstance(val, str) and re.fullmatch(r'[a-f0-9]{64}', val):
+                    row['response_sha256'] = val
+            for name in ('target_threads_joined', 'processes_alive'):
+                if type(event.get(name)) is bool:
+                    row[name] = event[name]
+            if type(event.get('target_ingress')) is int and 0 <= event['target_ingress'] <= 65535:
+                row['target_ingress'] = event['target_ingress']
+            # Never serialize diagnostic strings, command/config content, or raw wire data.
+            rows.append(row)
+    return {'schema': 1, 'passed': summary.get('passed') is True, 'cases': cases, 'trials': rows}
 
 
 def performance_summary(path):
@@ -620,6 +677,8 @@ def export(private, public, target, label, kind):
                 add(key, json_bytes({field: value[field] for field in fields if type(value.get(field)) in (bool, int)}))
         else:
             add(key, projected_log(path))
+    if kind == 'release' and (matrix := snell_matrix(private / 'raw/snell-interop-matrix')) is not None:
+        add('snell-interop-matrix.json', json_bytes(matrix))
     summary_file = private / 'raw/summary.json'
     if summary_file.is_file() and (value := read_json(summary_file)) is not None:
         fields = ('classification', 'target', 'power_loss', 'native_startup', 'native_traffic', 'native_full_qualification')

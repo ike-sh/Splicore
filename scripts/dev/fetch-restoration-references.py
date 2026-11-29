@@ -11,6 +11,8 @@ import sys
 import urllib.request
 import zipfile
 
+from snell_reference import fetch_snell_peers
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -67,6 +69,9 @@ def main():
         manifest['snell'] = {'version': 'v5.0.1', 'url': url, 'archive_sha256': archive_sha256, 'binary_sha256': expected}
     else:
         manifest['snell'] = {'status': 'NOT EXECUTED', 'reason': 'No digest-pinned native official Snell binary configured for this OS/architecture; native Splicore traffic remains required'}
+    snell_peers, snell_env = fetch_snell_peers(root, fetch, 'windows-amd64' if os.name == 'nt' else 'linux-amd64')
+    manifest.update(snell_peers)
+    env.update(snell_env)
     peer = root / ('wireguard-peer.exe' if os.name == 'nt' else 'wireguard-peer')
     if peer.exists():
         raise RuntimeError('Use a fresh peer output directory; refusing to overwrite a WireGuard peer')

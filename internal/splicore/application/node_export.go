@@ -11,6 +11,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/anytls"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/proxy"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/snell"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/trojan"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/vless"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/vmess"
@@ -120,6 +121,13 @@ func (s *Service) ExportNodes(ctx context.Context, r NodeExportRequest) (NodeExp
 			continue
 		}
 		profile := clientprofile.Profile{ID: n.ID, Schema: 1, Protocol: n.Protocol, Endpoint: n.Endpoint, Credentials: cred.Payload, TLS: n.Security.TLS, Transport: n.Transport.Clone(), UDPPayload: true, Options: access.Settings{Schema: 1, Data: slices.Clone(n.Options.Data)}, Metadata: n.Metadata}
+		if n.Protocol.Protocol == "snell" {
+			options, err := snell.DecodeClient(n.Options.Data)
+			if err != nil {
+				return NodeExport{}, err
+			}
+			profile.UDPPayload = options.UDP == nil || *options.UDP
+		}
 		if n.Protocol.Protocol == "vless" {
 			options, e := vless.DecodeClientOptions(n.Options.Data)
 			if e != nil {

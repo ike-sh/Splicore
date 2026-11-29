@@ -28,6 +28,15 @@ identities and proof of real link creation, traversal rejection and cleanup.
 Linux uses the owned loopback network namespace from `scripts/dev/isolated-linux.py`.
 Xray, Snell on Linux amd64 and the wireguard-go fixture keep their pinned sources.
 Their archive and executable digests are recorded where applicable.
+The `snell-interop` stage requires pinned Mihomo v1.19.34 and sing-box v1.14.6
+on both amd64 build runners. It executes 12 process directions per platform
+with 252 application probes: IPv4, IPv6 and localhost destinations, TCP and
+UDP, correct/incorrect PSKs, actual CLI exports, durable listener restart,
+credential rotation and old-key rejection, and single-binding payload counters.
+Missing peers, skips or incomplete cleanup prevent packaging and assembly.
+The protected v5 DRS/QUIC and official Linux peer tests remain separate.
+The public `snell-interop-matrix.json` carries bounded results without
+credential-bearing configuration. See the [profile limits](../protocol/SNELL.md).
 `qualification_policy.py` enforces required traffic, lifecycle, safety,
 interop and persistence identities and records approved skip reasons.
 

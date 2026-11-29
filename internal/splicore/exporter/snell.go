@@ -17,17 +17,38 @@ import (
 
 type Snell struct{ Target ports.Format }
 
+// clientWireVersion is the projection for this format, not the native client
+// version contract. Mihomo's v5 selector aliases v4 and sing-box has no v5
+// outbound; use the shared base subset explicitly instead of claiming QUIC.
+func (e Snell) clientWireVersion(server int) (int, error) {
+	v, err := snell.ClientVersion(server)
+	if err != nil {
+		return 0, unsupported()
+	}
+	switch e.Target {
+	case ports.Surge:
+		return v, nil
+	case ports.Mihomo, ports.SingBox:
+		if v == 5 {
+			return 4, nil
+		}
+		return v, nil
+	default:
+		return 0, unsupported()
+	}
+}
+
 func (e Snell) Describe(p clientprofile.Profile) (ports.ExportDescription, error) {
 	s, err := snell.DecodeClient(p.Options.Data)
 	if err != nil {
 		return ports.ExportDescription{}, unsupported()
 	}
-	v, _ := snell.ClientVersion(s.Version)
-	if s.Version == 5 && e.Target != ports.Surge {
-		v = 4
+	v, err := e.clientWireVersion(s.Version)
+	if err != nil {
+		return ports.ExportDescription{}, err
 	}
 	compat := "exact"
-	if s.Version == 5 && e.Target != ports.Surge {
+	if s.Version == 5 && v == 4 {
 		compat = "v4 TCP/UDP client to v5 server; QUIC Proxy Mode unavailable"
 	}
 	shape := "sing-box-outbound"
@@ -58,15 +79,24 @@ func (e Snell) Export(_ context.Context, p clientprofile.Profile, t ports.Export
 	if t.Format != e.Target {
 		return nil, unsupported()
 	}
-	v, _ := snell.ClientVersion(s.Version)
-	if s.Version == 5 && e.Target != ports.Surge {
-		v = 4
-	} // Explicit canonical compatibility mapping.
+	v, err := e.clientWireVersion(s.Version)
+	if err != nil {
+		return nil, err
+	}
 	name := "splicore-" + string(p.ID)
 	psk := k.Key.Reveal()
 	switch e.Target {
 	case ports.Mihomo:
-		if (t.ClientVersion != "1.19.30" && t.ClientVersion != "1.19.32") || (s.Version != 4 && s.Version != 5) || s.ObfsURI != "" && s.ObfsURI != "/" || s.UDPPort != 0 {
+		switch t.ClientVersion {
+		case snell.MihomoReferenceVersion:
+		case "1.19.30", "1.19.32":
+			if s.Version == 6 {
+				return nil, unsupported()
+			}
+		default:
+			return nil, unsupported()
+		}
+		if s.ObfsURI != "" && s.ObfsURI != "/" || s.UDPPort != 0 {
 			return nil, unsupported()
 		}
 		// JSON is a YAML subset accepted by the pinned Mihomo parser.
@@ -79,7 +109,7 @@ func (e Snell) Export(_ context.Context, p clientprofile.Profile, t ports.Export
 		}
 		return json.Marshal(node)
 	case ports.SingBox:
-		if (t.ClientVersion != "1.14.1" && t.ClientVersion != "1.14.3") || s.ObfsURI != "" && s.ObfsURI != "/" || s.UDPPort != 0 {
+		if (t.ClientVersion != snell.SingBoxReferenceVersion && t.ClientVersion != "1.14.1" && t.ClientVersion != "1.14.3") || s.ObfsURI != "" && s.ObfsURI != "/" || s.UDPPort != 0 {
 			return nil, unsupported()
 		}
 		node := map[string]any{"type": "snell", "tag": name, "server": p.Endpoint.Host, "server_port": p.Endpoint.Port, "psk": psk, "version": v}

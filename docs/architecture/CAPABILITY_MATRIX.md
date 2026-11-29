@@ -8,7 +8,7 @@ of a profile is limited to its tested behavior and peers. [v0.6.7 scope](../rele
 | Protocol/profile | Server and client payload | Security/transport |
 | --- | --- | --- |
 | Shadowsocks AEAD / SS2022 | TCP / UDP | Edition-specific symmetric credentials |
-| Snell v4/v5/v6 | TCP / UDP | PSK; v5 DRS and QUIC Proxy retain profile restrictions |
+| [Snell v4/v5/v6](../protocol/SNELL.md) | TCP / UDP | One managed PSK; fixed independent peers for base TCP/UoT; v5 DRS and QUIC Proxy retain separate profile restrictions |
 | Standard WireGuard | TCP / UDP via endpoint | Userspace on Windows/Linux; Linux kernel restoration ISOLATED_NOT_QUALIFIED |
 | Hysteria2 | TCP / UDP | Specialized Hysteria transport; mandatory TLS and H3 authentication |
 | NaiveProxy | TCP | TLS H2 CONNECT or QUIC H3 CONNECT; Basic authentication |

@@ -23,6 +23,13 @@ type (
 	}
 )
 
+// Reference versions are pinned independent processes used for base-profile
+// interoperability tests, not Splicore runtime dependencies.
+const (
+	MihomoReferenceVersion  = "1.19.34"
+	SingBoxReferenceVersion = "1.14.6"
+)
+
 func Key(v int) access.ProtocolKey {
 	return access.ProtocolKey{Protocol: "snell", WireVersion: strconv.Itoa(v), FeatureProfile: "base"}
 }
@@ -64,14 +71,21 @@ func ClientVersion(server int) (int, error) {
 }
 
 func (m Module) Capabilities(ports.CapabilityContext) ports.Capabilities {
-	clients := []ports.ClientCompatibility{{Format: ports.SingBox, Client: "sing-box", Version: "1.14.1", Evidence: ""}}
-	if m.Version == 4 {
-		clients = []ports.ClientCompatibility{{Format: ports.SingBox, Client: "sing-box", Version: "1.14.3"}, {Format: ports.Mihomo, Client: "mihomo", Version: "1.19.32"}}
+	var clients []ports.ClientCompatibility
+	if m.Version >= 4 && m.Version <= 6 {
+		evidence := "client to Splicore; base TCP and UDP over TCP; snell-interop process matrix"
+		switch m.Version {
+		case 5:
+			evidence = "v4 client to v5 Splicore; base TCP and UDP over TCP only; no QUIC Proxy Mode; snell-interop process matrix"
+		case 6:
+			evidence = "client to Splicore; v6 default with one PSK; TCP and UDP over TCP; snell-interop process matrix"
+		}
+		clients = []ports.ClientCompatibility{
+			{Format: ports.Mihomo, Client: "mihomo", Version: MihomoReferenceVersion, Evidence: evidence},
+			{Format: ports.SingBox, Client: "sing-box", Version: SingBoxReferenceVersion, Evidence: evidence},
+		}
 	}
-	if m.Version == 5 {
-		clients = append(clients, ports.ClientCompatibility{Format: ports.Mihomo, Client: "mihomo", Version: "1.19.30", Evidence: ""})
-	}
-	return ports.Capabilities{Transport: ports.TransportCapabilities{TCP: true, UDPPayload: true, IPv4: true, IPv6: true, DomainEndpoint: true}, Identity: ports.IdentityCapabilities{MultiUserNative: false, AttributedPayload: ports.Native, NativeStats: ports.Native, StatsUnits: "authenticated payload bytes; routed sessions; process lifetime"}, Policy: ports.PolicyCapabilities{Quota: ports.Unsupported, SpeedLimit: ports.Unsupported, MaxSessions: ports.Unsupported}, Mutation: ports.MutationCapabilities{Users: ports.MutationUnavailable, Listener: ports.MutationUnavailable}, Clients: clients}
+	return ports.Capabilities{Transport: ports.TransportCapabilities{TCP: true, UDPPayload: true, IPv4: true, IPv6: true, DomainEndpoint: true}, Identity: ports.IdentityCapabilities{MultiUserNative: false, PerUserStats: true, AttributedPayload: ports.Native, NativeStats: ports.Native, StatsUnits: "single-binding authenticated payload bytes and routed session counts per runtime generation"}, Policy: ports.PolicyCapabilities{Quota: ports.Unsupported, SpeedLimit: ports.Unsupported, MaxSessions: ports.Unsupported}, Mutation: ports.MutationCapabilities{Users: ports.MutationUnavailable, Listener: ports.MutationUnavailable}, Clients: clients}
 }
 
 func (m Module) ValidateInbound(i access.Inbound) error {

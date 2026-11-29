@@ -46,7 +46,7 @@ func (f SnellCompiler) Compile(ctx context.Context, in ports.RuntimeIntent) (por
 		return nil, e
 	}
 	owned, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	return &Handle{ctx: owned, cancel: cancel, protected: d, key: k, version: s.Version, obfsHTTP: s.ObfsMode == "http", endpoint: in.Inbound.Listeners[0].Endpoint, total: &traffic.Counter{}, connections: map[net.Conn]bool{}, done: make(chan struct{})}, nil
+	return &Handle{ctx: owned, cancel: cancel, protected: d, key: k, version: s.Version, obfsHTTP: s.ObfsMode == "http", endpoint: in.Inbound.Listeners[0].Endpoint, bindingID: in.Bindings[0].ID, total: &traffic.Counter{}, connections: map[net.Conn]bool{}, done: make(chan struct{})}, nil
 }
 
 // Handle owns listening, accepted and target sockets through shutdown join.
@@ -65,6 +65,7 @@ type Handle struct {
 	connections       map[net.Conn]bool
 	wg                sync.WaitGroup
 	done              chan struct{}
+	bindingID         identity.ID
 	total             *traffic.Counter
 	closed, started   bool
 	running, admitted atomic.Bool
@@ -119,6 +120,15 @@ func (h *Handle) Health(ctx context.Context) error {
 	return nil
 }
 func (h *Handle) Stats() ports.Stats { return h.total.Snapshot() }
+
+// BindingStats attributes the generation's authenticated traffic to its sole binding.
+func (h *Handle) BindingStats(id identity.ID) ports.Stats {
+	if h.bindingID == "" || id != h.bindingID {
+		return ports.Stats{}
+	}
+	return h.Stats()
+}
+
 func (h *Handle) Close(ctx context.Context) error {
 	h.lifecycle.Lock()
 	h.mu.Lock()

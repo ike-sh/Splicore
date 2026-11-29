@@ -268,6 +268,28 @@ def check_behavior(result, directory, stage, target, profile, process_leaves=Fal
         save(directory / (stage + '.json'), result)
 
 
+def qualify_snell(binary, meta, target, env, directory):
+    locks = json.loads((ROOT / 'scripts/dev/snell-reference.json').read_bytes())
+    args = [sys.executable, str(ROOT / 'scripts/qualification/snell-interop.py'),
+            '--splicore', str(binary), '--expected-splicore-commit', meta['commit'],
+            '--expect-splicore-sha256', meta['binary_sha256'], '--include-reverse', '--lifecycle']
+    for name, lock in locks.items():
+        key = 'SPLICORE_SNELL_' + name.upper().replace('-', '_') + '_REFERENCE'
+        peer = Path(env.get(key, ''))
+        require(peer.is_absolute() and peer.is_file(), 'Snell qualification requires the fixed peer ' + key)
+        require(digest(peer.read_bytes()) == lock['assets'][target]['binary_sha256'], 'Snell peer binary digest mismatch: ' + name)
+        args.extend(['--' + name, str(peer)])
+    matrix = (directory / 'snell-interop-matrix').resolve()
+    stage = run_logged(args + ['--out', str(matrix)], env, directory, 'snell-interop')
+    result = json.loads((matrix / 'summary.json').read_bytes())
+    cases = result.get('cases', {})
+    require(result.get('passed') is True and result.get('expected_trials') == 252
+            and result.get('total') == {'PASS': 252, 'FAIL': 0, 'NOT_EXECUTED': 0}
+            and len(cases) == 12 and all(v.get('checks_pass') is True for v in cases.values()),
+            'Snell qualification requires all peer payload, auth, export and lifecycle gates')
+    return stage
+
+
 def qualify(out, target, evidence_dir=None):
     require(target == native_target(), "qualification must run natively")
     for name in ("SPLICORE_VLESS_ENCRYPTION_REFERENCE", "SPLICORE_XHTTP_H3_REFERENCE", "SPLICORE_PHASE34_WG_REFERENCE", "SPLICORE_PHASE34_XRAY_REFERENCE"):
@@ -281,7 +303,7 @@ def qualify(out, target, evidence_dir=None):
     directory.mkdir(parents=True, exist_ok=True)
     env = goenv(target)
     env["SPLICORE_RUNTIME_BINARY"] = str(binary)
-    summary = {}
+    summary = {"snell-interop": qualify_snell(binary, meta, target, env, directory)}
     persistence_evidence = directory / "persistence"
     persistence_evidence.mkdir(exist_ok=True)
     env["SPLICORE_PERSISTENCE_EVIDENCE"] = str(persistence_evidence)
@@ -384,6 +406,7 @@ def package(out, target):
     require(meta["commit"] == identity()["commit"], "package source differs from build")
     qualification = json.loads((out / target / "qualification.json").read_text())
     require(qualification.get("all_native_gates_passed") is True, "target has not completed native qualification")
+    require(qualification.get("snell-interop", {}).get("result") == "PASS", "target has not completed Snell third-party qualification")
     binary_name = "splicore.exe" if target.startswith("windows") else "splicore"
     binary = (out / target / binary_name).read_bytes()
     require(digest(binary) == meta["binary_sha256"], "package binary changed")
@@ -485,6 +508,7 @@ def assemble(out):
         path = transfer / row["archive"]
         require(digest(path.read_bytes()) == row["archive_sha256"], "transfer checksum mismatch")
         require(row["qualification"].get("all_native_gates_passed") is True, "behavior qualification policy incomplete")
+        require(row["qualification"].get("snell-interop", {}).get("result") == "PASS", "Snell third-party qualification incomplete: " + target)
         require(all(row["qualification"][p + "-" + a]["result"] == "PASS" for p in ("default", "full") for a in ("build", "vet", "test")), "native qualification incomplete")
         if target == "linux-amd64":
             require(row["qualification"]["race"]["result"] == "PASS", "Linux race did not pass")
