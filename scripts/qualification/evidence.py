@@ -581,17 +581,70 @@ SNELL_PHASES = ('export-correct', 'manual-wrong', 'restart-correct', 'rotation-o
                 'native-correct', 'native-wrong')
 
 
+SNELL_SETUP_STEPS = (
+    'case_credentials', 'command_directories', 'backend_lease', 'wire_tap', 'core_initialize',
+    'private_directory', 'bootstrap_write', 'key_init', 'core_spawn', 'core_ready', 'core_status',
+    'managed_inbound', 'inbound_write', 'inbound_plan', 'plan_write', 'inbound_apply',
+    'apply_json', 'binding_shape', 'backend_ready',
+)
+SNELL_CLEANUP_STEPS = ('core_cleanup', 'wire_tap_cleanup', 'port_rebind')
 SNELL_STEPS = ('setup', 'export', 'application', 'stop_and_rebind', 'restore_start',
-               'restore_listener', 'restore_export', 'restore_identity', 'rotation_apply')
+               'restore_listener', 'restore_export', 'restore_identity', 'rotation_apply') + SNELL_SETUP_STEPS + SNELL_CLEANUP_STEPS
 SNELL_ERRORS = ('OSError', 'TimeoutError', 'PermissionError', 'FileNotFoundError',
-                'ValueError', 'RuntimeError', 'KeyError', 'ConnectionRefusedError')
+                'ValueError', 'RuntimeError', 'KeyError', 'ConnectionRefusedError', 'SecurityStop',
+                'CLICommandFailure', 'ProcessExitedBeforeReady', 'JSONDecodeError', 'FileExistsError',
+                'NotADirectoryError', 'IsADirectoryError', 'ConnectionResetError', 'UnicodeDecodeError',
+                'TypeError', 'AttributeError', 'IndexError', 'OverflowError')
+SNELL_DIAG_REASONS = ('command_timeout', 'command_exit', 'process_exited_before_ready',
+                      'timeout', 'os_error', 'operation_error')
+SNELL_CLI_CODES = (
+    'invalid', 'revision_conflict', 'not_found', 'duplicate', 'not_implemented',
+    'unsupported_export', 'unsupported_engine_for_protocol', 'unsupported_policy_for_engine',
+    'unsupported_engine_feature', 'port_conflict', 'unavailable', 'corrupt_state',
+    'storage_integrity_unverified',
+)
+SNELL_TRACE_FUNCTIONS = (
+    'run_case', 'run', 'ready', '__init__', 'managed', 'apply', 'cli', 'listen', 'put', 'wait_tcp',
+    'start', 'close', 'cleanup', 'publish_process', 'graceful', 'check_rebind',
+)
+
+
+def snell_project_exception_chain(chain):
+    if not isinstance(chain, list):
+        return []
+    result = []
+    for item in chain[:4]:
+        if not isinstance(item, dict):
+            continue
+        known = item.get('type')
+        row = {'type': known if known in SNELL_ERRORS else 'other'}
+        if item.get('reason') in SNELL_DIAG_REASONS:
+            row['reason'] = item['reason']
+        if item.get('cli_code') in SNELL_CLI_CODES:
+            row['cli_code'] = item['cli_code']
+        for slot in ('returncode', 'errno', 'winerror'):
+            v = item.get(slot)
+            if type(v) is int and -(1 << 31) <= v < 1 << 32:
+                row[slot] = v
+        if type(item.get('timed_out')) is bool:
+            row['timed_out'] = item['timed_out']
+        if isinstance(item.get('stack'), list):
+            row['stack'] = [{'function': f['function'], 'line': f['line']} for f in item['stack'][:8]
+                            if isinstance(f, dict) and f.get('function') in SNELL_TRACE_FUNCTIONS
+                            and type(f.get('line')) is int and 0 < f['line'] <= 10000]
+        result.append(row)
+    return result
 
 
 def snell_lifecycle_event(event, phase):
     kind = event.get('kind')
     if phase not in (*SNELL_PHASES, 'setup', 'final') or kind not in (
         'core_cleanup', 'core_not_alive_before_shutdown', 'checkpoint', 'stage_error', 'binding_stats',
+        'setup_complete', 'cleanup_error',
     ):
+        return None
+    if (kind == 'setup_complete' and (phase != 'setup' or event.get('step') != 'backend_ready') or
+            kind == 'cleanup_error' and (phase != 'final' or event.get('step') not in SNELL_CLEANUP_STEPS)):
         return None
     row = {'case': event['case'], 'phase': phase, 'kind': kind}
 
@@ -611,12 +664,17 @@ def snell_lifecycle_event(event, phase):
         rebind = event.get('port_rebind')
         add_typed(rebind, ('rebound',), lambda v: type(v) is bool)
         add_typed(rebind, ('errno', 'winerror'), value_is_code)
-    elif kind in ('checkpoint', 'stage_error'):
+    elif kind in ('checkpoint', 'stage_error', 'setup_complete', 'cleanup_error'):
         if event.get('step') in SNELL_STEPS:
             row['step'] = event['step']
         error = event.get('error')
         if isinstance(error, dict) and error.get('type') in SNELL_ERRORS:
             row['error_type'] = error['type']
+        if (kind == 'stage_error' and phase == 'setup') or kind == 'cleanup_error':
+            if phase == 'setup' and event.get('last_completed') in SNELL_SETUP_STEPS:
+                row['last_completed'] = event['last_completed']
+            if chain := snell_project_exception_chain(event.get('diagnostics')):
+                row['diagnostics'] = chain
     elif kind == 'binding_stats':
         add_typed(event, ('idle',), lambda v: type(v) is bool)
         if isinstance(event.get('delta'), dict) and type(event['delta'].get('pass')) is bool:

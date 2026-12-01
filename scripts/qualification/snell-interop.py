@@ -19,12 +19,14 @@ import platform
 import re
 import secrets
 import socket
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent
@@ -447,7 +449,8 @@ def shared_helpers():
             end = time.monotonic() + READY_SECS
             while time.monotonic() < end:
                 if not self.alive():
-                    raise RuntimeError(f"{self.name} exited before ready; see {self.log}")
+                    raise ProcessExitedBeforeReady(f"{self.name} exited before ready; see {self.log}",
+                                                   None if self.proc is None else self.proc.poll())
                 if pred():
                     return
                 time.sleep(.05)
@@ -487,30 +490,42 @@ def shared_helpers():
             self.commands = commands
             self.config = commands.path / "bootstrap.yaml"
             # The control socket has a short, owner-only path (Linux sockaddr_un limit).
-            private = Path(tempfile.mkdtemp(prefix="sp-", dir=working))
+            with setup_track(commands, "private_directory"):
+                private = Path(tempfile.mkdtemp(prefix="sp-", dir=working))
             self.private = private
             # Let the release CLI/core create each security-sensitive subdirectory,
             # atomically applying its own restrictive Windows DACL / Linux mode.
             key = private / "key" / "master.key"
             quote = lambda p: json.dumps(p.as_posix(), ensure_ascii=False)
-            self.config.write_text(f"schema: 1\nstate_directory: {quote(private / 'state')}\n"
-                                   f"key_file: {quote(key)}\napi:\n  unix_socket: {quote(private / 'ctl' / 'core.sock')}\n",
-                                   encoding="utf-8")
+            with setup_track(commands, "bootstrap_write"):
+                self.config.write_text(f"schema: 1\nstate_directory: {quote(private / 'state')}\n"
+                                       f"key_file: {quote(key)}\napi:\n  unix_socket: {quote(private / 'ctl' / 'core.sock')}\n",
+                                       encoding="utf-8")
             self.process = Process(commands, SP, ["run", "--config", self.config])
-            commands.run(SP, ["key", "init", "--file", key])
-            self.process.start()
-            self.process.ready(lambda: self.process.log.is_file() and b"Splicore ready" in self.process.log.read_bytes())
-            self.cli("status")
+            with setup_track(commands, "key_init"):
+                commands.run(SP, ["key", "init", "--file", key])
+            with setup_track(commands, "core_spawn"):
+                self.process.start()
+            with setup_track(commands, "core_ready"):
+                self.process.ready(lambda: self.process.log.is_file() and b"Splicore ready" in self.process.log.read_bytes())
+            with setup_track(commands, "core_status"):
+                self.cli("status")
 
         def cli(self, *args, **kwargs):
             return self.commands.run(SP, [*args, "--config", self.config], **kwargs)
 
         def apply(self, name, doc, *args):
-            path = put(self.commands.path / (name + ".json"), doc)
-            plan = self.cli(name, "plan", "--file", path, *args)
+            with setup_track(self.commands, "inbound_write"):
+                path = put(self.commands.path / (name + ".json"), doc)
+            with setup_track(self.commands, "inbound_plan"):
+                plan = self.cli(name, "plan", "--file", path, *args)
             plan_path = self.commands.path / (name + ".plan.json")
-            plan_path.write_text(plan["stdout"], encoding="utf-8")
-            return json.loads(self.cli(name, "apply", "--file", path, "--plan", plan_path, *args)["stdout"])
+            with setup_track(self.commands, "plan_write"):
+                plan_path.write_text(plan["stdout"], encoding="utf-8")
+            with setup_track(self.commands, "inbound_apply"):
+                applied = self.cli(name, "apply", "--file", path, "--plan", plan_path, *args)["stdout"]
+            with setup_track(self.commands, "apply_json"):
+                return json.loads(applied)
 
         def server(self, port, version, psk):
             result = self.apply("inbound", {"schema": 1, "name": "Fixture Snell", "account_name": "Synthetic",
@@ -667,6 +682,106 @@ class SecurityStop(RuntimeError):
     pass
 
 
+# Diagnostics expose these fixed codes, never stderr text, paths, credentials,
+# environment values or exception arguments. See the bounded public projection.
+CLI_ERROR_CODES = (
+    "invalid", "revision_conflict", "not_found", "duplicate", "not_implemented",
+    "unsupported_export", "unsupported_engine_for_protocol", "unsupported_policy_for_engine",
+    "unsupported_engine_feature", "port_conflict", "unavailable", "corrupt_state",
+    "storage_integrity_unverified",
+)
+SETUP_STEPS = (
+    "case_credentials", "command_directories", "backend_lease", "wire_tap", "core_initialize",
+    "private_directory", "bootstrap_write", "key_init", "core_spawn", "core_ready", "core_status",
+    "managed_inbound", "inbound_write", "inbound_plan", "plan_write", "inbound_apply",
+    "apply_json", "binding_shape", "backend_ready",
+)
+TRACE_FUNCTIONS = (
+    "run_case", "run", "ready", "__init__", "managed", "apply", "cli", "listen", "put", "wait_tcp",
+    "start", "close", "cleanup", "publish_process", "graceful", "check_rebind",
+)
+
+
+class CLICommandFailure(RuntimeError):
+    def __init__(self, message, returncode, timed_out, cli_code):
+        super().__init__(message)
+        self.returncode, self.timed_out, self.cli_code = returncode, timed_out, cli_code
+
+
+class ProcessExitedBeforeReady(RuntimeError):
+    def __init__(self, message, returncode):
+        super().__init__(message)
+        self.returncode = returncode
+
+
+def cli_domain_code(stderr):
+    # The Go CLI prints only a single domain-error code line here; accept no
+    # trailing lines, arbitrary paths, or unknown code tokens.
+    match = re.fullmatch(r"([a-z_]+): [^\r\n]*", stderr.strip())
+    return match[1] if match and match[1] in CLI_ERROR_CODES else None
+
+
+def diagnostic_exception(exc):
+    def frames(error):
+        return [{"function": f.name, "line": f.lineno} for f in traceback.extract_tb(error.__traceback__)
+                if Path(f.filename).resolve() == Path(__file__).resolve() and f.name in TRACE_FUNCTIONS][-8:]
+
+    chain = []
+    seen = set()
+    while exc is not None and len(chain) < 4 and id(exc) not in seen:
+        seen.add(id(exc))
+        row = {"type": type(exc).__name__, "stack": frames(exc)}
+        if isinstance(exc, CLICommandFailure):
+            row.update(returncode=exc.returncode, timed_out=exc.timed_out, cli_code=exc.cli_code,
+                       reason="command_timeout" if exc.timed_out else "command_exit")
+        elif isinstance(exc, ProcessExitedBeforeReady):
+            row.update(returncode=exc.returncode, reason="process_exited_before_ready")
+        elif isinstance(exc, TimeoutError):
+            row["reason"] = "timeout"
+        elif isinstance(exc, OSError):
+            row.update(errno=exc.errno, winerror=getattr(exc, "winerror", None), reason="os_error")
+        else:
+            row["reason"] = "operation_error"
+        chain.append(row)
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return chain
+
+
+class SetupTrace:
+    def __init__(self):
+        self.last_completed = self.failed_step = None
+
+    @contextlib.contextmanager
+    def track(self, name):
+        previous = self.last_completed
+        try:
+            yield
+        except Exception:
+            if self.failed_step is None:
+                self.failed_step = name
+            raise
+        else:
+            if self.last_completed == previous:
+                self.last_completed = name
+
+
+@contextlib.contextmanager
+def open_results(path):
+    # Appended diagnostics share the one freshly created private stream. They
+    # never open an existing leaf or update stage metadata independently.
+    with path.open("x", encoding="utf-8") as raw:
+        mode = os.fstat(raw.fileno())
+        if (not stat.S_ISREG(mode.st_mode) or mode.st_nlink != 1 or
+                getattr(mode, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise RuntimeError("unsafe results stream")
+        yield raw
+
+
+def setup_track(commands, name):
+    trace = getattr(commands, "setup_trace", None)
+    return trace.track(name) if trace is not None else contextlib.nullcontext()
+
+
 def sanitize(value, psks):
     for psk in psks:
         value = value.replace(psk, "[REDACTED-SYNTHETIC]")
@@ -727,7 +842,8 @@ class Commands:
         if leaked:
             raise SecurityStop(f"synthetic PSK exposed in ordinary process CLI output: {binary} {args[0]}")
         if check and code != 0:
-            raise RuntimeError(f"{binary} {args[0]} returned {code}; see {self.published / name}")
+            raise CLICommandFailure(f"{binary} {args[0]} returned {code}; see {self.published / name}",
+                                    code, result.get("timed_out", False), cli_domain_code(err) if binary == SP else None)
         return dict(result, stdout=out, stderr=err)
 
 
@@ -738,9 +854,9 @@ def publish_process(proc):
     cmd = proc.cmd
     if proc.log.is_file():
         txt = proc.log.read_bytes().decode("utf-8", "replace")
-        (cmd.published / "process.log").write_text(sanitize(txt, cmd.psks), encoding="utf-8")
         if proc.name == SP and any(s in txt for s in cmd.psks):
             raise SecurityStop("synthetic PSK exposed in ordinary Splicore process log")
+        (cmd.published / "process.log").write_text(sanitize(txt, cmd.psks), encoding="utf-8")
     for name in ("process.json", "process-stop.json"):
         file = cmd.path / name
         if file.is_file():
@@ -760,10 +876,11 @@ class Core(B.Core):
                             "account_name": "Synthetic", "listener": B.endpoint(bind_port),
                             "display_endpoint": B.endpoint(advertised), "settings": {"version": version},
                             "psk": psk}, "--protocol", "snell")
-        if len(result["bindings"]) != 1:
-            raise ValueError("not a single managed binding")
-        self.inbound_id = result["inbound_id"]
-        self.binding_id = result["bindings"][0]["binding_id"]
+        with setup_track(self.commands, "binding_shape"):
+            if len(result["bindings"]) != 1:
+                raise ValueError("not a single managed binding")
+            self.inbound_id = result["inbound_id"]
+            self.binding_id = result["bindings"][0]["binding_id"]
 
     def stats(self, label):
         view = strict_json(self.cli("inbound", "get", "--id", self.inbound_id, label=label)["stdout"])
@@ -891,9 +1008,7 @@ def sessions_idle(snapshot):
 def run_case(case, bins, pub, scratch, raw, lifecycle):
     peer, cv, _, sv = case
     cid = B.ident(case)
-    psk, wrong, rotated = ["Synthetic-Snell-" + secrets.token_hex(18) for _ in range(3)]
-    psks = [psk, wrong, rotated]
-    cmd = Commands(bins, scratch / "core", pub / "core", psks)
+    trace, psks = SetupTrace(), []
     core = Core.__new__(Core)
     phases = STAGES if lifecycle else STAGES[:2]
     remaining = {(s, k, l) for s in phases for k, l, _ in B.TRIALS}
@@ -950,7 +1065,15 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
 
     def graceful(phase):
         nonlocal all_ok
-        stop = core.close()
+        try:
+            stop = core.close()
+        except SecurityStop:
+            # A proven safety stop must not be masked by later evidence I/O.
+            raise
+        except Exception:
+            # Inspect for leaks even after another shutdown/evidence failure.
+            publish_process(core.process)
+            raise
         publish_process(core.process)
         rebind = B.check_rebind("tcp", B.LO4, backend)
         check = fully_stopped(stop) and rebind["rebound"]
@@ -958,16 +1081,39 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
         all_ok &= check
         return check
 
+    def cleanup_failed(step, exc):
+        nonlocal all_ok, stopped
+        all_ok = False
+        event("final", "cleanup_error", step=step, diagnostics=diagnostic_exception(exc))
+        if stopped is None:
+            # Unexpected cleanup exceptions were fatal before instrumentation.
+            # Retain NOT_EXECUTED evidence, but do not start further probes.
+            stopped = {"case": cid, "phase": "final", "category": "cleanup_error"}
+
     stage, step = "setup", "setup"
     try:
-        with B.listen("tcp") as lease:
+        with trace.track("case_credentials"):
+            psks = ["Synthetic-Snell-" + secrets.token_hex(18) for _ in range(3)]
+            psk, wrong, rotated = psks
+        with trace.track("command_directories"):
+            cmd = Commands(bins, scratch / "core", pub / "core", psks)
+            cmd.setup_trace = trace
+        # Keep the existing backend lease lifetime, probe and deadlines.
+        with trace.track("backend_lease"), B.listen("tcp") as lease:
             backend = lease.getsockname()[1]
+            trace.last_completed = "backend_lease"
             ports.add(("tcp", B.LO4, backend))
-            tap = B.WireTap(backend)
-            ports.add(("tcp", B.LO4, tap.port))
-            Core.__init__(core, cmd, scratch)
-        core.managed(backend, tap.port, sv, psk)
-        B.wait_tcp(core.process, backend)
+            with trace.track("wire_tap"):
+                tap = B.WireTap(backend)
+                ports.add(("tcp", B.LO4, tap.port))
+            with trace.track("core_initialize"):
+                Core.__init__(core, cmd, scratch)
+        with trace.track("managed_inbound"):
+            core.managed(backend, tap.port, sv, psk)
+        with trace.track("backend_ready"):
+            B.wait_tcp(core.process, backend)
+        cmd.setup_trace = None
+        event("setup", "setup_complete", step=trace.last_completed)
         stage, step = "export-correct", "export"
         old = core.export(peer, sv, tap.port, psk, stage)
         event(stage, "export", **old[2])
@@ -1011,11 +1157,18 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
     except SecurityStop as exc:
         all_ok = False
         stopped = {"case": cid, "phase": stage, "message": sanitize(str(exc), psks)}
+        if stage == "setup":
+            event(stage, "stage_error", step=trace.failed_step or "setup", last_completed=trace.last_completed,
+                  error={"type": type(exc).__name__}, diagnostics=diagnostic_exception(exc))
         event(stage, "security_stop", message=stopped["message"])
     except Exception as exc:
         all_ok = False
-        detail = {"type": type(exc).__name__, "message": sanitize(str(exc), psks)}
-        event(stage, "stage_error", step=step, error=detail)
+        if stage == "setup":
+            event(stage, "stage_error", step=trace.failed_step or "setup", last_completed=trace.last_completed,
+                  error={"type": type(exc).__name__}, diagnostics=diagnostic_exception(exc))
+        else:
+            event(stage, "stage_error", step=step,
+                  error={"type": type(exc).__name__, "message": sanitize(str(exc), psks)})
     finally:
         try:
             if getattr(core, "process", None) is not None and core.process.alive():
@@ -1028,19 +1181,28 @@ def run_case(case, bins, pub, scratch, raw, lifecycle):
             all_ok = False
             stopped = {"case": cid, "phase": "final", "message": sanitize(str(exc), psks)}
             event("final", "security_stop", message=stopped["message"])
+        except Exception as exc:
+            cleanup_failed("core_cleanup", exc)
         finally:
             if tap is not None:
-                joined = tap.close()
-                all_ok &= joined
-                event("final", "wire_tap_cleanup", joined=joined)
-                B.put(pub / "wire-all.json", tap.after(0))
-        port_rebind = [B.check_rebind(*key) for key in sorted(ports)]
-        all_ok &= all(row["rebound"] for row in port_rebind)
-        event("final", "port_rebind", checks=port_rebind)
+                try:
+                    joined = tap.close()
+                    all_ok &= joined
+                    event("final", "wire_tap_cleanup", joined=joined)
+                    B.put(pub / "wire-all.json", tap.after(0))
+                except Exception as exc:
+                    cleanup_failed("wire_tap_cleanup", exc)
+        try:
+            port_rebind = [B.check_rebind(*key) for key in sorted(ports)]
+            all_ok &= all(row["rebound"] for row in port_rebind)
+            event("final", "port_rebind", checks=port_rebind)
+        except Exception as exc:
+            cleanup_failed("port_rebind", exc)
     for phase, kind, label in sorted(remaining):
         emit(phase, {"case": cid, "auth": "wrong" if phase in ("manual-wrong", "rotation-old") else "correct",
                      "transport": kind, "address_kind": label, "outcome": "NOT_EXECUTED",
-                     "stage": "security_stop" if stopped else "dependency"})
+                     "stage": ("cleanup_error" if stopped.get("category") == "cleanup_error" else "security_stop")
+                     if stopped else "dependency"})
     return dict(counts, checks_pass=all_ok), stopped
 
 
@@ -1189,7 +1351,7 @@ def main():
             "published_secrets": False}
     B.put(outfile / "plan.json", plan)
     summary = {"environment": environment, "expected_trials": expected, "cases": {}}
-    with tempfile.TemporaryDirectory(prefix="spc-") as td, (outfile / "results.jsonl").open("w", encoding="utf-8") as raw:
+    with tempfile.TemporaryDirectory(prefix="spc-") as td, open_results(outfile / "results.jsonl") as raw:
         scratch = Path(td).resolve()
         cmd = Commands(bins, scratch / "preflight", outfile / "preflight-commands")
         preflight = {}
@@ -1226,14 +1388,15 @@ def main():
                 for phase in stage_plan[cid]:
                     for kind, label, _ in B.TRIALS:
                         B.record(raw, {"case": cid, "phase": phase, "transport": kind, "address_kind": label,
-                                       "outcome": "NOT_EXECUTED", "stage": "security_stop" if stopped else "preflight"})
+                                       "outcome": "NOT_EXECUTED", "stage": ("cleanup_error" if stopped.get("category") == "cleanup_error"
+                                       else "security_stop") if stopped else "preflight"})
             else:
                 if c[2] == SP:
                     count, stopped = run_case(c, bins, outfile / cid, scratch / cid, raw, a.lifecycle)
                 else:
                     count, stopped = run_reverse(c, bins, outfile / cid, scratch / cid, raw)
                 if stopped:
-                    summary["security_stop"] = stopped
+                    summary["cleanup_stop" if stopped.get("category") == "cleanup_error" else "security_stop"] = stopped
             summary["cases"][cid] = count
             B.put(outfile / "summary.json", summary)
             print(cid, count, flush=True)
