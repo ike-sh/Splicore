@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestPhase20LifecycleEvidenceResourceAssertions(t *testing.T) {
@@ -75,6 +76,148 @@ example.invalid/credential=must-not-appear()
 	}
 	if got := phase20GoroutineCategories(stack); !reflect.DeepEqual(got, want) {
 		t.Fatalf("categories=%+v want=%+v", got, want)
+	}
+}
+
+const phase20SyntheticNormalStack = `goroutine 2 [running]:
+runtime.Stack(0xc000, 0x1)
+	/path/with/private-data/runtime.go:1
+testing.tRunner(0xc000)
+	/private/testing/testing.go:1
+
+` + `goroutine 1 [chan receive]:
+testing.(*T).Run(0x1, {0x2, 0x3}, 0x4)
+	/private/testing/testing.go:2
+
+` + `goroutine 9 [select]:
+database/sql.(*DB).connectionOpener(0xc000)
+	/private/database/sql/sql.go:3
+
+` + `goroutine 16 [IO wait]:
+github.com/ike-sh/Splicore/internal/splicore/application_test.phase20Echo.func1()
+	/private/proxy_interfaces_test.go:4
+`
+
+func TestPhase20LifecycleEvidenceNearGoroutineCount(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after int
+		fail          bool
+	}{
+		{"warmup-baseline", 4, 4, false},
+		{"final-normal", 4, 4, false},
+		{"at-original-limit", 5, 5, false},
+		{"final-count-exceeds-captured", 8, 8, true},
+		{"final-recovery-does-not-override-failure", 8, 4, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := time.Now()
+			sample := phase20GoroutineSample{origin: origin, stack: make([]byte, 4096)}
+			steps := []string{}
+			num := func() int {
+				steps = append(steps, "count")
+				if len(steps) == 1 {
+					return tc.before
+				}
+				return tc.after
+			}
+			stack := func(buf []byte, all bool) int {
+				steps = append(steps, "stack")
+				if !all {
+					t.Fatal("did not request all visible goroutines")
+				}
+				return copy(buf, phase20SyntheticNormalStack)
+			}
+			since := func(got time.Time) time.Duration {
+				if got != origin {
+					t.Fatal("snapshot did not share the sampling origin")
+				}
+				steps = append(steps, "time")
+				return time.Duration(len(steps)*10+1) * time.Nanosecond
+			}
+			original := phase20ObserveGoroutineCount(&sample, num, stack, since)
+			if want := []string{"count", "time", "stack", "time", "count"}; !reflect.DeepEqual(steps, want) {
+				t.Fatalf("collection order=%v want=%v", steps, want)
+			}
+			if original != tc.before || sample.before != tc.before || sample.after != tc.after ||
+				sample.beginNS != 21 || sample.endNS != 41 || !sample.observed || sample.truncated {
+				t.Fatalf("unexpected count/time metadata: original=%d before=%d after=%d begin=%d end=%d observed=%t truncated=%t",
+					original, sample.before, sample.after, sample.beginNS, sample.endNS, sample.observed, sample.truncated)
+			}
+			parsed := phase20ParseNearGoroutines(sample.stack, sample.truncated)
+			if want := (phase20ParsedGoroutines{counts: [len(phase20NearCategories)]int{2, 1, 0, 0, 1}, captured: 4, complete: true}); parsed != want {
+				t.Fatalf("parsed=%+v want=%+v", parsed, want)
+			}
+			baseline := phase20Resources{Goroutines: 4}
+			end := phase20Resources{Goroutines: original}
+			if got := phase20FinalGoroutineExceeded(baseline, end); got != tc.fail {
+				t.Fatalf("original assertion: count=%d baseline=4 limit=5 stack=%d after=%d fail=%t want=%t",
+					end.Goroutines, parsed.captured, sample.after, got, tc.fail)
+			}
+			if tc.before == 8 && tc.after == 4 {
+				failure := phase20FinalFailure(baseline, end)
+				if failure != (phase20ResourceFailure{"goroutines", 4, 8, 5}) || phase20FinalGoroutineExceeded(baseline, phase20Resources{Goroutines: sample.after}) {
+					t.Fatalf("recovered diagnostic count must not replace failure %+v", failure)
+				}
+			}
+		})
+	}
+	if got := phase20ObserveGoroutineCount(nil, func() int { return 7 }, nil, nil); got != 7 {
+		t.Fatalf("ordinary samples must only read the original count, got=%d", got)
+	}
+}
+
+func TestPhase20LifecycleEvidenceNearGoroutineParsing(t *testing.T) {
+	const watcherStack = `goroutine 10 [runnable]:
+database/sql.(*Tx).awaitDone(0x1)
+	/path/sql.go:1
+
+` + `goroutine 11 [select]:
+database/sql.(*Rows).awaitDone(0x2, {0x3, 0x4})
+	/path/sql.go:2
+
+` + `goroutine 12 [IO wait]:
+github.com/ike-sh/Splicore/internal/splicore/clientruntime.(*Manager).serve(0x1)
+	/path/runtime.go:3
+created by github.com/ike-sh/Splicore/internal/splicore/clientruntime.(*Manager).accept in goroutine 9
+	/path/runtime.go:4
+
+` + `goroutine 13 [running]:
+example.invalid/unknown.privateFunction()
+	/private/synthetic-only.go:5
+created by testing.(*T).Run in goroutine 1
+	/testing/testing.go:6
+`
+	result := phase20ParseNearGoroutines([]byte(watcherStack), false)
+	if want := (phase20ParsedGoroutines{counts: [len(phase20NearCategories)]int{0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 1}, captured: 4, complete: true}); result != want {
+		t.Fatalf("parsed=%+v want=%+v", result, want)
+	}
+	for _, tc := range []struct {
+		name, text string
+		truncated  bool
+		captured   int
+	}{
+		{"buffer-full", phase20SyntheticNormalStack, true, 4},
+		{"partial-last-frame", phase20SyntheticNormalStack[:len(phase20SyntheticNormalStack)-3], false, 4},
+		{"duplicate-header", phase20SyntheticNormalStack + "\n" + phase20SyntheticNormalStack, false, 4},
+		{"unavailable", "goroutine 7 [running]:\n\tgoroutine running on other thread; stack unavailable\n", false, 1},
+		{"elided", "goroutine 7 [running]:\ntesting.tRunner()\n...6 frames elided...\n", false, 1},
+		{"invalid-header", "goroutine +7 [running]:\ntesting.tRunner()\n", false, 0},
+		{"empty", "", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := phase20ParseNearGoroutines([]byte(tc.text), tc.truncated)
+			if parsed.complete || parsed.captured != tc.captured {
+				t.Fatalf("partial parse metadata=%+v want captured=%d and incomplete", parsed, tc.captured)
+			}
+		})
+	}
+	bounded := phase20GoroutineSample{origin: time.Now(), stack: make([]byte, 8)}
+	phase20ObserveGoroutineCount(&bounded, func() int { return 4 }, func(buf []byte, _ bool) int {
+		return copy(buf, phase20SyntheticNormalStack)
+	}, time.Since)
+	if !bounded.truncated || phase20ParseNearGoroutines(bounded.stack, bounded.truncated).complete {
+		t.Fatal("a full capture buffer was not recorded as potentially truncated and incomplete")
 	}
 }
 

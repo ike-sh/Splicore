@@ -318,10 +318,38 @@ PHASE20_LIFECYCLE_FIELDS = (
     r'baseline=' + PHASE20_COUNT + r' actual=' + PHASE20_COUNT + r' limit=' + PHASE20_COUNT,
     r'phase20_lifecycle stage=final round=25 event=complete result=ok',
 )
+PHASE20_SAMPLE_SCOPES = ('baseline round=0', 'stopped round=25', 'final round=25')
+# The snapshot uses a fixed-size buffer; six digits suffice for captured headers
+# and keep even the widest sample within the existing 512-byte output allowance.
+PHASE20_SAMPLE_COUNT = r'(?:0|[1-9][0-9]{0,5})'
+PHASE20_SAMPLE_NS = r'(?:0|[1-9][0-9]{0,12})'
+PHASE20_SAMPLE_CATEGORIES = ('testing', 'sql_opener', 'sql_tx_wait', 'sql_rows_wait', 'echo_accept',
+                             'echo_connection', 'client_listener', 'client_session', 'client_udp',
+                             'runtime_background', 'unknown')
+PHASE20_SAMPLE_FIELDS = re.compile(
+    r'phase20_lifecycle stage=(?P<scope>' + '|'.join(PHASE20_SAMPLE_SCOPES) + r') '
+    r'event=goroutine_sample result=observed num_before=[1-9][0-9]{0,8} num_after=[1-9][0-9]{0,8} '
+    r'stack_begin_ns=(?P<begin>' + PHASE20_SAMPLE_NS + r') stack_end_ns=(?P<end>' + PHASE20_SAMPLE_NS + r') '
+    r'captured=(?P<captured>' + PHASE20_SAMPLE_COUNT + r') truncated=(?P<truncated>true|false) '
+    r'parse_complete=(?P<parse_complete>true|false)'
+    + ''.join(f' {name}=(?P<{name}>{PHASE20_SAMPLE_COUNT})' for name in PHASE20_SAMPLE_CATEGORIES)
+)
 SENSITIVE_OBSERVATION = re.compile(
     r'(?:authorization|cookie|set-cookie|password|passwd|psk|private[_-]?key|secret|token|bearer|credential|api[_-]?key)\s*[:=]',
     re.IGNORECASE,
 )
+
+
+def phase20_goroutine_sample(body):
+    match = PHASE20_SAMPLE_FIELDS.fullmatch(body)
+    if not match:
+        return None
+    begin, end = int(match['begin']), int(match['end'])
+    if begin > end or (match['truncated'] == 'true' and match['parse_complete'] == 'true'):
+        return None
+    if sum(int(match[name]) for name in PHASE20_SAMPLE_CATEGORIES) != int(match['captured']):
+        return None
+    return match['scope'], begin, end
 
 
 def protocol_observation(event):
@@ -356,8 +384,12 @@ def protocol_observation(event):
         site = re.match(re.escape(source) + r':[1-9]\d{0,5}: ', line)
     else:
         return ''
-    if site and any(re.fullmatch(pattern, line[site.end():]) for pattern in fields):
-        return line
+    if site:
+        body = line[site.end():]
+        if any(re.fullmatch(pattern, body) for pattern in fields):
+            return line
+        if fields is PHASE20_LIFECYCLE_FIELDS and line.isascii() and phase20_goroutine_sample(body) is not None:
+            return line
     return ''
 
 
@@ -365,6 +397,9 @@ def protocol_observations(path):
     """Preserve the selected fixture observations outside the general log tail."""
     scanned = 0
     lines = []
+    # Only the near-count samples participate in this command-local sequence.
+    next_sample = 0
+    previous_end = 0
     limit = b'{"Evidence":"protocol observation scan reached its limit"}\n'
     with path.open('rb') as stream:
         for raw in stream:
@@ -378,8 +413,17 @@ def protocol_observations(path):
                 event = json.loads(raw)
             except ValueError:
                 continue
-            if protocol_observation(event):
-                lines.append((safe_event(raw, include_phase20=True) + '\n').encode('utf-8'))
+            if not (observation := protocol_observation(event)):
+                continue
+            sample = phase20_goroutine_sample(observation.partition(': ')[2])
+            if sample is not None:
+                scope, begin, end = sample
+                if (next_sample >= len(PHASE20_SAMPLE_SCOPES) or scope != PHASE20_SAMPLE_SCOPES[next_sample]
+                        or begin < previous_end):
+                    continue
+                next_sample += 1
+                previous_end = end
+            lines.append((safe_event(raw, include_phase20=True) + '\n').encode('utf-8'))
     return b''.join(lines)
 
 
