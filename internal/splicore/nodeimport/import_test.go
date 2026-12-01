@@ -82,7 +82,7 @@ func TestURIContractsAndStrictInputs(t *testing.T) {
 }
 func TestExternalContractsAndNoSilentExtensions(t *testing.T) {
 	inputs := map[string]string{
-		"mihomo":   "proxies:\n  - name: snell\n    type: snell\n    server: localhost\n    port: 443\n    version: 6\n    psk: synthetic\n",
+		"mihomo":   "proxies:\n  - name: snell\n    type: snell\n    server: localhost\n    port: 443\n    version: 6\n    udp: true\n    psk: SyntheticWireFixture\n",
 		"sing-box": `{"outbounds":[{"type":"tuic","tag":"tuic","server":"localhost","server_port":443,"uuid":"` + testUUID + `","password":"synthetic","tls":{"enabled":true,"server_name":"server.test","alpn":["h3"]}}]}`,
 		"mieru":    `{"profiles":[{"profileName":"same-name","user":{"name":"fixture","password":"synthetic"},"servers":[{"ipAddress":"127.0.0.1","portBindings":[{"port":443,"protocol":"TCP"}]}],"mtu":1500,"multiplexing":{"level":"MULTIPLEXING_DEFAULT"}}],"activeProfile":"same-name"}`,
 	}

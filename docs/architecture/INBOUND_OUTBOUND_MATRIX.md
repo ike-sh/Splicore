@@ -130,6 +130,22 @@ have no direction claim. [Module](../../internal/splicore/protocol/shadowsocks) 
 
 ### Snell
 
+The current [managed Snell profile](../protocol/SNELL.md) distinguishes the
+frozen historical evidence below from the new `snell-interop` native gate.
+That gate exercises Mihomo 1.19.34 and sing-box 1.14.6 in both directions
+with TCP and real UDP payloads, IPv4/IPv6/localhost targets, and credential
+rejection. On the managed inbound path it also uses actual exported nodes,
+checks payload attribution, and exercises persisted restart and PSK rotation.
+The original v0.6.7 manual configuration baseline passed the 12-direction
+payload grid on native Windows amd64 and a supplementary isolated WSL2 run.
+WSL2 is not a substitute for the current hosted Linux qualification.
+
+On v5, Mihomo's outbound selector 5 uses the v4 subset; sing-box outbound 4
+to v5 and native outbound 4 to sing-box inbound 5 are compatibility paths.
+No third-party base result extends the retained official v5.0.1 QUIC Proxy
+or DRS evidence. v6 evidence is for one PSK in the default mode. Optional
+reuse and user-key/multi-user modes are not part of the base qualification.
+
 One native compiler/factory covers all three registered wire versions. v4
 HTTP obfs/reuse is a v4-specific option. `TestSnellV4HTTPNativeTCPReuseAndUDPPort`
 and `TestSnellV4HTTPUDPDestinationChanges` passed baseline default L/W, exit
@@ -142,8 +158,8 @@ direction against the official server. Independent client against the native
 server is `NOT_EXECUTED` in that fixture. DRS behavior is verified separately
 by `TestSnellV5OfficialDRSTransitions` (full L/W, exit `0`). v6 has real TCP/UDP
 and authentication/reconnect via `TestPhase11NativeSelfInteropMatrix/snell` and
-`TestPhase11NativeEndpointsWrongAuthAndReconnect/snell`, with independent v6
-peer qualification `NOT_EXECUTED`. [Options and capabilities](../../internal/splicore/protocol/snell) · [v5 traffic](../../internal/splicore/engine/native/snell_v5_test.go) · [v5 QUIC](../../internal/splicore/engine/native/snell_v5_quic_test.go) · [Managed matrix](../../internal/splicore/application/client_expansion_test.go)
+`TestPhase11NativeEndpointsWrongAuthAndReconnect/snell`; independent v6
+peer tests were `NOT_EXECUTED` in that historical baseline. [Options and capabilities](../../internal/splicore/protocol/snell) · [v5 traffic](../../internal/splicore/engine/native/snell_v5_test.go) · [v5 QUIC](../../internal/splicore/engine/native/snell_v5_quic_test.go) · [Managed matrix](../../internal/splicore/application/client_expansion_test.go)
 
 ### Hysteria2
 

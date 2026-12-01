@@ -28,8 +28,31 @@ identities and proof of real link creation, traversal rejection and cleanup.
 Linux uses the owned loopback network namespace from `scripts/dev/isolated-linux.py`.
 Xray, Snell on Linux amd64 and the wireguard-go fixture keep their pinned sources.
 Their archive and executable digests are recorded where applicable.
+The `snell-interop` stage requires pinned Mihomo v1.19.34 and sing-box v1.14.6
+on both amd64 build runners. It executes 12 process directions per platform
+with 252 application probes: IPv4, IPv6 and localhost destinations, TCP and
+UDP, correct/incorrect PSKs, actual CLI exports, durable listener restart,
+credential rotation and old-key rejection, and single-binding payload counters.
+Missing peers, skips or incomplete cleanup prevent packaging and assembly.
+The protected v5 DRS/QUIC and official Linux peer tests remain separate.
+The public `snell-interop-matrix.json` carries bounded results without
+credential-bearing configuration. See the [profile limits](../protocol/SNELL.md).
 `qualification_policy.py` enforces required traffic, lifecycle, safety,
 interop and persistence identities and records approved skip reasons.
+
+For a local native `python scripts/release.py qualify --target <target>` run,
+omitting `--evidence-dir` allocates a unique private directory under the
+resolved OS temporary directory. The command prints the evidence path and
+keeps it after success or failure. To choose a location (or if the OS temporary
+path resolves inside a source checkout), pass `--evidence-dir` with a directory
+outside source checkouts. This does not change `--output`, the target's
+`qualification.json`, package layout, or the temporary runtime directory used
+for Windows state reopen tests. Official CI still supplies its explicit
+`RUNNER_TEMP` evidence layout. Stage metadata is created without overwriting
+existing entries; any later policy update replaces only that run's regular,
+single-link record. A failure snapshot also never overwrites an existing entry.
+Use a directory and ancestors controlled by the runner, not a directory tree
+that other processes can concurrently rename or modify.
 
 Persistence qualification requires `TestCommitWitnessFailClosed`,
 `TestCommitWitnessLegacyLifecycle`, and `TestPersistenceReliability` in every

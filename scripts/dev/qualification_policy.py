@@ -112,6 +112,11 @@ def validate(root, result, target, profile, event_log=None):
         'internal/splicore/engine/native/TestManagedSOCKS5ConnectionBoundsAndCancellation',
         'internal/splicore/storage/sqlite/TestManagedSOCKS5CommittedAdmission',
         *MANAGED_SOCKS5_UDP_CASES,
+        'internal/splicore/application/TestSnellManagedBindingPSKRotation',
+        'internal/splicore/application/TestSnellRotationUnverifiedStorageLeavesListenersClosed',
+        'internal/splicore/application/TestSnellManagedTCPOnlyNodeExport',
+        'internal/splicore/nodeimport/TestSnellPinnedBaseExport',
+        'internal/splicore/nodeimport/TestSnellPinnedImportSelectorsAndUDP',
         *MANAGED_HTTP_CASES,
     }
     if profile != 'race':

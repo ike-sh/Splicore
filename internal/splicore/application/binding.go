@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/proxy"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/snell"
 )
 
 type BindingRequest struct {
@@ -62,12 +65,25 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 	}
 	p, err := s.protocols.Get(i.Protocol)
 	engine, engineErr := s.engines.Get(i.Engine)
-	if err != nil || engineErr != nil || ports.EffectiveCapabilities(p.Capabilities(ports.CapabilityContext{Engine: i.Engine}), engine.Capabilities()).Mutation.Users != ports.Restart {
+	if err != nil || engineErr != nil {
+		return op, identity.Err(identity.NotImplemented, "binding mutation unsupported")
+	}
+	// Snell has exactly one managed binding. Rotation is supported, but the
+	// broad user mutation capability must not authorize other actions.
+	snellBinding := i.Protocol == snell.Key(4) || i.Protocol == snell.Key(5) || i.Protocol == snell.Key(6)
+	if snellBinding {
+		if i.Engine != "native" || req.Action != "rotate" {
+			return op, identity.Err(identity.NotImplemented, "binding mutation unsupported")
+		}
+	} else if ports.EffectiveCapabilities(p.Capabilities(ports.CapabilityContext{Engine: i.Engine}), engine.Capabilities()).Mutation.Users != ports.Restart {
 		return op, identity.Err(identity.NotImplemented, "binding mutation unsupported")
 	}
 	bs, err := repo.Bindings(ctx, id)
 	if err != nil {
 		return op, err
+	}
+	if snellBinding && (!i.Enabled || len(bs) != 1 || !bs[0].Enabled) {
+		return op, identity.Err(identity.Invalid, "Snell rotation requires one enabled binding")
 	}
 	if req.Action == "add" {
 		if i.Protocol != proxy.Key("http") {
@@ -103,6 +119,13 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 		payload, e := access.DecodeRemotePayload(req.Credential.Kind, req.Credential.Value)
 		if e != nil || req.Credential.Kind != rotated.Kind {
 			return op, identity.Err(identity.Invalid, "invalid credential rotation")
+		}
+		if snellBinding {
+			previous, previousOK := rotated.Payload.(access.PSKPayload)
+			replacement, replacementOK := payload.(access.PSKPayload)
+			if !previousOK || !replacementOK || subtle.ConstantTimeCompare([]byte(previous.Key.Reveal()), []byte(replacement.Key.Reveal())) == 1 {
+				return op, identity.Err(identity.Invalid, "Snell rotation requires a different PSK")
+			}
 		}
 		rotated.Payload = payload
 		if p.ValidateCredential(rotated) != nil {
@@ -237,6 +260,13 @@ func (s *Service) replaceBindingRuntime(ctx context.Context, repo ports.MultiBin
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = h.Close(cleanup)
+		var storageErr *identity.Error
+		if i.Protocol.Protocol == "snell" && errors.As(err, &storageErr) && storageErr.Code == identity.StorageIntegrityUnverified {
+			// The SQL commit may have replaced the old PSK even if its
+			// acknowledgement witness could not be verified. Do not re-admit it.
+			delete(r.handles, id)
+			return
+		}
 		_ = repo.FailOperation(cleanup, op)
 		restored, e := s.prepare(cleanup, oldIntent)
 		if e == nil {

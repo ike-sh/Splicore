@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -191,8 +192,137 @@ type phase20CategoryCount struct {
 	Count    int
 }
 
-func phase20SampleObserved(s *application.Service) (phase20Resources, phase20ResourceAvailability) {
-	r := phase20Resources{Goroutines: runtime.NumGoroutine()}
+const phase20GoroutineStackSize = 128 << 10
+
+type phase20GoroutineSample struct {
+	origin              time.Time
+	stack               []byte
+	before, after       int
+	beginNS, endNS      int64
+	observed, truncated bool
+}
+
+// The first count is the only count returned to the resource assertion.
+// The stack and the second count bracket a diagnostic, not an atomic census.
+func phase20ObserveGoroutineCount(sample *phase20GoroutineSample, num func() int, stack func([]byte, bool) int, since func(time.Time) time.Duration) int {
+	before := num()
+	if sample == nil {
+		return before
+	}
+	sample.before = before
+	sample.beginNS = since(sample.origin).Nanoseconds()
+	n := stack(sample.stack, true)
+	sample.endNS = since(sample.origin).Nanoseconds()
+	sample.after = num()
+	sample.truncated = n == len(sample.stack)
+	sample.stack = sample.stack[:n]
+	sample.observed = true
+	return before
+}
+
+// Only execution frames are classified. In particular, a created-by line for
+// Manager.accept must not make its session goroutine a listener.
+var phase20NearCategories = [...]string{
+	"testing", "sql_opener", "sql_tx_wait", "sql_rows_wait", "echo_accept", "echo_connection",
+	"client_listener", "client_session", "client_udp", "runtime_background", "unknown",
+}
+
+func phase20NearCategory(frame string) int {
+	const app = "github.com/ike-sh/Splicore/internal/splicore/application_test."
+	const manager = "github.com/ike-sh/Splicore/internal/splicore/clientruntime.(*Manager)."
+	switch frame {
+	case "testing.tRunner", "testing.(*T).Run":
+		return 0
+	case "database/sql.(*DB).connectionOpener", "database/sql.(*DB).connectionOpener-fm":
+		return 1
+	case "database/sql.(*Tx).awaitDone":
+		return 2
+	case "database/sql.(*Rows).awaitDone":
+		return 3
+	case app + "phase20Echo.func1":
+		return 4
+	case app + "phase20Echo.func1.1":
+		return 5
+	case manager + "accept":
+		return 6
+	case manager + "serve":
+		return 7
+	case manager + "serveUDP", "github.com/ike-sh/Splicore/internal/splicore/engine/native.(*socksPacket).watch":
+		return 8
+	case "runtime.forcegchelper", "runtime.bgsweep", "runtime.bgscavenge", "runtime.runFinalizers", "runtime.runCleanups", "runtime.gcBgMarkWorker":
+		return 9
+	}
+	if strings.HasPrefix(frame, manager+"serveUDP.func") {
+		return 8
+	}
+	if strings.HasPrefix(frame, manager+"serveStream.func") {
+		return 7
+	}
+	return len(phase20NearCategories) - 1
+}
+
+type phase20ParsedGoroutines struct {
+	counts   [len(phase20NearCategories)]int
+	captured int
+	complete bool
+}
+
+func phase20ParseNearGoroutines(stack []byte, truncated bool) phase20ParsedGoroutines {
+	result := phase20ParsedGoroutines{complete: !truncated && bytes.HasSuffix(stack, []byte{'\n'})}
+	seen := map[uint64]bool{}
+	unknown := len(phase20NearCategories) - 1
+	for block := range strings.SplitSeq(strings.TrimSpace(string(stack)), "\n\n") {
+		header, body, found := strings.Cut(block, "\n")
+		id, state, br := strings.Cut(strings.TrimPrefix(header, "goroutine "), " [")
+		gid, err := strconv.ParseUint(id, 10, 64)
+		if !strings.HasPrefix(header, "goroutine ") || !br || len(state) <= 2 || !strings.HasSuffix(state, "]:") ||
+			err != nil || gid == 0 || id[0] == '0' || seen[gid] {
+			result.complete = false
+			continue
+		}
+		seen[gid] = true
+		category, frames := unknown, 0
+		for line := range strings.SplitSeq(body, "\n") {
+			if strings.Contains(line, "stack unavailable") || strings.HasPrefix(line, "...") {
+				result.complete = false
+				continue
+			}
+			if strings.HasPrefix(line, "created by ") || strings.HasPrefix(line, "\t") || line == "" {
+				continue
+			}
+			if i := strings.LastIndexByte(line, '('); i > 0 && strings.HasSuffix(line, ")") {
+				frames++
+				if category == unknown {
+					category = phase20NearCategory(line[:i])
+				}
+			} else {
+				result.complete = false
+			}
+		}
+		if !found || frames == 0 {
+			result.complete = false
+		}
+		result.captured++
+		result.counts[category]++
+	}
+	return result
+}
+
+func phase20LogGoroutineSample(t *testing.T, stage string, round int, sample *phase20GoroutineSample) {
+	if !sample.observed {
+		return
+	}
+	parsed := phase20ParseNearGoroutines(sample.stack, sample.truncated)
+	var counts strings.Builder
+	for i, name := range phase20NearCategories {
+		fmt.Fprintf(&counts, " %s=%d", name, parsed.counts[i])
+	}
+	t.Logf("phase20_lifecycle stage=%s round=%d event=goroutine_sample result=observed num_before=%d num_after=%d stack_begin_ns=%d stack_end_ns=%d captured=%d truncated=%t parse_complete=%t%s",
+		stage, round, sample.before, sample.after, sample.beginNS, sample.endNS, parsed.captured, sample.truncated, parsed.complete, counts.String())
+}
+
+func phase20SampleObserved(s *application.Service, sample *phase20GoroutineSample) (phase20Resources, phase20ResourceAvailability) {
+	r := phase20Resources{Goroutines: phase20ObserveGoroutineCount(sample, runtime.NumGoroutine, runtime.Stack, time.Since)}
 	availability := phase20ResourceAvailability{}
 	fd, e := os.ReadDir("/proc/self/fd")
 	if e == nil {
@@ -215,7 +345,7 @@ func phase20SampleObserved(s *application.Service) (phase20Resources, phase20Res
 }
 
 func phase20Sample(s *application.Service) phase20Resources {
-	r, _ := phase20SampleObserved(s)
+	r, _ := phase20SampleObserved(s, nil)
 	return r
 }
 
@@ -271,6 +401,10 @@ func phase20StoppedFailures(start, end phase20Resources) []phase20ResourceFailur
 		failures = append(failures, phase20ResourceFailure{"udp_workers", 0, end.UDPWorkers, 0})
 	}
 	return failures
+}
+
+func phase20FinalGoroutineExceeded(start, end phase20Resources) bool {
+	return end.Goroutines > start.Goroutines+1
 }
 
 func phase20FinalFailure(start, end phase20Resources) phase20ResourceFailure {
@@ -377,6 +511,19 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 	ctx := context.Background()
 	s, store := setupProtocols(t, filepath.Join(t.TempDir(), "state", "state.db"), nil, registry.NativeCore)
 	defer stop(t, s, store)
+	var baselineSample, stoppedSample, finalSample phase20GoroutineSample
+	origin := time.Now()
+	for _, sample := range []*phase20GoroutineSample{&baselineSample, &stoppedSample, &finalSample} {
+		sample.origin = origin
+		sample.stack = make([]byte, phase20GoroutineStackSize)
+	}
+	// Keep parsing and diagnostics logging out of the measurement window.
+	// This also emits the observed prefix if a lifecycle assertion calls Fatal.
+	defer func() {
+		phase20LogGoroutineSample(t, "baseline", 0, &baselineSample)
+		phase20LogGoroutineSample(t, "stopped", 25, &stoppedSample)
+		phase20LogGoroutineSample(t, "final", 25, &finalSample)
+	}()
 	enableProxyInterfaces(t, s)
 	echo := phase20Echo(t)
 	var listeners []client.LocalInbound
@@ -387,7 +534,7 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 		bindings = append(bindings, b)
 	}
 	phase20RuntimeAction(t, s, "setup", 0, "stop")
-	start, startAvailability := phase20SampleObserved(s)
+	start, startAvailability := phase20SampleObserved(s, nil)
 	t.Log("phase20_lifecycle stage=setup round=0 event=runtime_stop result=ok")
 	peak := start
 	for cycle := range 26 {
@@ -421,7 +568,7 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 			}
 			clientApply(t, s, application.ClientMutation{Resource: "local-binding", Action: "rotate", ID: bindings[j], Credential: proxyAuthInput("fixture")})
 		}
-		current, currentAvailability := phase20SampleObserved(s)
+		current, currentAvailability := phase20SampleObserved(s, nil)
 		phase20LogResources(t, stage, cycle, "running_sample", "observed", false, current, currentAvailability)
 		peak.Goroutines = max(peak.Goroutines, current.Goroutines)
 		peak.FDs = max(peak.FDs, current.FDs)
@@ -438,7 +585,14 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 			t.Fatal(idleErr)
 		}
 		cancel()
-		end, endAvailability := phase20SampleObserved(s)
+		var near *phase20GoroutineSample
+		switch cycle {
+		case 0:
+			near = &baselineSample
+		case 25:
+			near = &stoppedSample
+		}
+		end, endAvailability := phase20SampleObserved(s, near)
 		t.Logf("phase20_lifecycle stage=%s round=%d event=runtime_stop result=ok", stage, cycle)
 		t.Logf("phase20_lifecycle stage=%s round=%d event=idle_wait result=%s", stage, cycle, phase20IdleResult(idleErr))
 		phase20LogResources(t, stage, cycle, "stopped_sample", "observed", true, end, endAvailability)
@@ -458,9 +612,9 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 		}
 		t.Logf("phase20_lifecycle stage=round round=%d event=resource_check result=ok", cycle)
 	}
-	end, endAvailability := phase20SampleObserved(s)
+	end, endAvailability := phase20SampleObserved(s, &finalSample)
 	phase20LogResourcePair(t, start, startAvailability, end, endAvailability)
-	if end.Goroutines > start.Goroutines+1 {
+	if phase20FinalGoroutineExceeded(start, end) {
 		phase20LogFailure(t, 25, phase20FinalFailure(start, end))
 		phase20LogGoroutineCategories(t)
 		t.Fatalf("goroutine residue start=%+v end=%+v", start, end)

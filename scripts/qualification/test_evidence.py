@@ -23,6 +23,37 @@ EXIT = 42
 PACKAGE = 'github.com/ike-sh/Splicore/scripts/qualification/diagnostic'
 TEST = 'TestInjectedRequired/child'
 MARKER = 'synthetic-fixture-secret-only'
+PHASE20_PACKAGE = 'github.com/ike-sh/Splicore/internal/splicore/application'
+PHASE20_TEST = 'TestPhase20ProxyLifetimeAuthRotation25'
+PHASE20_ORIGINAL_OUTPUTS = (
+    'proxy_interfaces_test.go:370: phase20_lifecycle stage=warmup round=0 event=runtime_start result=ok',
+    ('proxy_interfaces_test.go:420: phase20_lifecycle stage=round round=25 event=stopped_sample '
+     'result=observed stopped=true goroutines=4 fds=12 listeners=0 sessions=0 udp_workers=0 '
+     'fds_known=true status_known=true stack_complete=true'),
+    ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=25 event=failure result=fail '
+     'check=goroutines baseline=4 actual=16 limit=5'),
+    ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail '
+     'check=fds baseline=12 actual=13 limit=12'),
+    ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail '
+     'check=sessions baseline=0 actual=1 limit=0'),
+    ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail '
+     'check=udp_workers baseline=0 actual=1 limit=0'),
+    'proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail check=idle',
+    ('proxy_interfaces_test.go:441: phase20_lifecycle stage=classification round=25 '
+     'event=goroutine_category result=observed category=unknown count=12'),
+)
+
+
+def phase20_output(line, **overrides):
+    return {'Action': 'output', 'Package': PHASE20_PACKAGE, 'Test': PHASE20_TEST,
+            'Output': '    ' + line + '\n', **overrides}
+
+
+def phase20_sample(scope, begin, end):
+    return (f'proxy_interfaces_test.go:420: phase20_lifecycle stage={scope} event=goroutine_sample result=observed '
+            f'num_before=4 num_after=4 stack_begin_ns={begin} stack_end_ns={end} captured=4 truncated=false '
+            'parse_complete=true testing=2 sql_opener=1 sql_tx_wait=0 sql_rows_wait=0 echo_accept=1 echo_connection=0 '
+            'client_listener=0 client_session=0 client_udp=0 runtime_background=0 unknown=0')
 
 
 def fixture():
@@ -49,6 +80,86 @@ def run_fixture(private):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_snell_restart_telemetry_projects_only_typed_fields(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            case = 'mihomo-v6--splicore-v6'
+            base = dict(case=case, phase='restart-correct')
+            hidden = {'private_path': MARKER, 'psk': MARKER, 'error': {'message': MARKER}}
+            records = [
+                dict(base, kind='core_cleanup', pass_check=False, process=dict(hidden, started=True,
+                     already_exited=False, graceful_cli_exit=0, returncode=0, graceful_timeout=False),
+                     port_rebind=dict(hidden, rebound=False, winerror=10048, errno=10048)),
+                dict(base, kind='stage_error', step='stop_and_rebind', error={'type': 'RuntimeError', 'message': MARKER}),
+                dict(base, kind='checkpoint', step='restore_start', **hidden),
+                dict(base, kind='binding_stats', idle=True, delta={'pass': False, 'private_path': MARKER}, **hidden),
+                dict(base, kind='stage_error', step=MARKER, error={'type': MARKER, 'message': MARKER}),
+                dict(base, kind=MARKER),
+                dict(base, phase=MARKER, kind='stage_error'),
+                dict(base, address_kind='ipv4', transport='tcp', outcome='NOT_EXECUTED', **hidden),
+            ]
+            (root/'results.jsonl').write_text(''.join(json.dumps(line)+'\n' for line in records), encoding='utf-8')
+            matrix = evidence.snell_matrix(root)
+            self.assertNotIn(MARKER, json.dumps(matrix))
+            life = matrix['lifecycle']
+            self.assertEqual(len(life), 5)
+            self.assertEqual(life[0], dict(base, kind='core_cleanup', pass_check=False, started=True,
+                                  already_exited=False, graceful_cli_exit=0, returncode=0, graceful_timeout=False,
+                                  rebound=False, winerror=10048, errno=10048))
+            self.assertEqual(life[1], dict(base, kind='stage_error', step='stop_and_rebind', error_type='RuntimeError'))
+            self.assertEqual(life[2], dict(base, kind='checkpoint', step='restore_start'))
+            self.assertEqual(life[3], dict(base, kind='binding_stats', idle=True, binding_delta_pass=False))
+            self.assertEqual(life[4], dict(base, kind='stage_error'))
+            self.assertEqual(matrix['trials'], [dict(base, address_kind='ipv4', transport='tcp', outcome='NOT_EXECUTED')])
+
+    def test_windows_snell_uses_owned_runtime_temp_before_start(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            target = 'windows-amd64'
+            out = root/'out'
+            binary = out/target/'splicore.exe'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'fixture-only release identity')
+            meta = {'commit': 'a'*40, 'binary_sha256': release.digest(binary.read_bytes())}
+            release.save(out/target/'build.json', meta)
+            peer_vars = ('SPLICORE_VLESS_ENCRYPTION_REFERENCE', 'SPLICORE_XHTTP_H3_REFERENCE',
+                         'SPLICORE_PHASE34_WG_REFERENCE', 'SPLICORE_PHASE34_XRAY_REFERENCE')
+            ambient = str(root/'synthetic-short-alias')
+            scopes = []
+
+            def scratch(env):
+                path = Path(env['TEMP'])
+                self.assertNotEqual(str(path), ambient)
+                self.assertEqual(env['TEMP'], env['TMP'])
+                self.assertEqual(env['TMP'], env['GOTMPDIR'])
+                self.assertEqual(path.parent, out/'runtime-tmp')
+                self.assertEqual(path, path.resolve(strict=True))
+                self.assertTrue(path.is_dir())
+                scopes.append(path)
+
+            def peer(binary_arg, meta_arg, target_arg, env, output):
+                self.assertEqual((binary_arg, meta_arg, target_arg), (binary, meta, target))
+                scratch(env)
+                return {'result': 'PASS'}
+
+            def go(args, env, folder, stage):
+                self.assertEqual(len(scopes) > 0, True)
+                scratch(env)
+                return {'result': 'PASS'}
+
+            with (patch.dict(os.environ, dict.fromkeys(peer_vars, str(binary))),
+                  patch.object(release, 'native_target', return_value=target),
+                  patch.object(release, 'identity', return_value={'commit': meta['commit']}),
+                  patch.object(release, 'goenv', return_value={'TEMP': ambient, 'TMP': ambient}),
+                  patch.object(release, 'qualify_snell', side_effect=peer),
+                  patch.object(release, 'run_logged', side_effect=go),
+                  patch.object(release, 'check_behavior')):
+                release.qualify(out, target, root/'raw')
+            self.assertEqual(len(scopes), 7)
+            self.assertEqual(len(set(scopes)), 1)
+            self.assertFalse(scopes[0].exists())
+            self.assertTrue(json.loads((out/target/'qualification.json').read_bytes())['all_native_gates_passed'])
+
     def test_injected_exit_and_public_projection(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -115,8 +226,12 @@ class EvidenceTests(unittest.TestCase):
             status = json.loads((path / 'full-test.json').read_bytes())
             self.assertEqual(status['result'], 'TIMEOUT')
             self.assertIsInstance(status['exit_code'], int)
-            with self.assertRaises(FileExistsError):
+            raw_status = (path / 'full-test.json').read_bytes()
+            raw_output = (path / 'full-test.stdout').read_bytes()
+            with self.assertRaisesRegex(RuntimeError, 'refusing existing stage evidence: full-test.json'):
                 release.run_logged(command, os.environ.copy(), path, 'full-test', timeout=1)
+            self.assertEqual((path / 'full-test.json').read_bytes(), raw_status)
+            self.assertEqual((path / 'full-test.stdout').read_bytes(), raw_output)
 
     def test_export_bounds_log_and_drops_non_fixture_files(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -240,25 +355,8 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(manifest['files'][name]['sha256'], evidence.sha256(projected))
             self.assertEqual(json.loads((public / 'commands/full-test.json').read_bytes())['exit_code'], 1)
     def test_phase20_lifecycle_observations_are_strict(self):
-        package = 'github.com/ike-sh/Splicore/internal/splicore/application'
-        test = 'TestPhase20ProxyLifetimeAuthRotation25'
-        valid = [
-            'proxy_interfaces_test.go:370: phase20_lifecycle stage=warmup round=0 event=runtime_start result=ok',
-            ('proxy_interfaces_test.go:420: phase20_lifecycle stage=round round=25 event=stopped_sample '
-             'result=observed stopped=true goroutines=4 fds=12 listeners=0 sessions=0 udp_workers=0 '
-             'fds_known=true status_known=true stack_complete=true'),
-            ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=25 event=failure result=fail '
-             'check=goroutines baseline=4 actual=16 limit=5'),
-            ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail '
-             'check=fds baseline=12 actual=13 limit=12'),
-            ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail '
-             'check=sessions baseline=0 actual=1 limit=0'),
-            ('proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail '
-             'check=udp_workers baseline=0 actual=1 limit=0'),
-            'proxy_interfaces_test.go:440: phase20_lifecycle stage=assertion round=1 event=failure result=fail check=idle',
-            ('proxy_interfaces_test.go:441: phase20_lifecycle stage=classification round=25 '
-             'event=goroutine_category result=observed category=unknown count=12'),
-        ]
+        package, test = PHASE20_PACKAGE, PHASE20_TEST
+        valid = PHASE20_ORIGINAL_OUTPUTS
         for line in valid:
             event = dict(Action='output', Package=package, Test=test, Output='    ' + line + '\n')
             self.assertEqual(evidence.protocol_observation(event), line)
@@ -285,6 +383,107 @@ class EvidenceTests(unittest.TestCase):
         ]
         for event in invalid:
             self.assertEqual(evidence.protocol_observation(event), '', event)
+
+    def test_phase20_goroutine_sample_schema(self):
+        baseline = phase20_sample('baseline round=0', 10, 20)
+        stopped = phase20_sample('stopped round=25', 20, 30)
+        final = phase20_sample('final round=25', 30, 40)
+        wide = (phase20_sample('baseline round=0', 9999999999999, 9999999999999)
+                .replace('.go:420:', '.go:999999:').replace('num_before=4 num_after=4',
+                                                           'num_before=999999999 num_after=999999999')
+                .replace('captured=4', 'captured=999999').replace('testing=2', 'testing=999997'))
+        empty = (phase20_sample('baseline round=0', 0, 0).replace('captured=4', 'captured=0')
+                 .replace('testing=2', 'testing=0').replace('sql_opener=1', 'sql_opener=0')
+                 .replace('echo_accept=1', 'echo_accept=0')
+                 .replace('truncated=false parse_complete=true', 'truncated=true parse_complete=false'))
+        for line in (baseline, stopped, final, wide, empty):
+            with self.subTest(valid=line):
+                event = phase20_output(line)
+                self.assertLessEqual(len(event['Output'].encode('utf-8')), 512)
+                self.assertEqual(evidence.protocol_observation(event), line)
+                self.assertEqual(json.loads(evidence.safe_event(json.dumps(event)))['Output'], '[redacted]\n')
+
+        for old, new in (
+            ('proxy_interfaces_test.go', 'other_test.go'), ('go:420:', 'go:0420:'), ('go:420:', 'go:4\u06620:'),
+            ('baseline round=0', 'baseline round=25'), ('baseline round=0', 'stopped round=0'),
+            ('baseline round=0', 'warmup round=0'), ('result=observed', 'result=ok'),
+            ('num_before=4 num_after=4', 'num_after=4 num_before=4'),
+            ('num_before=4', 'num_before=0'), ('num_after=4', 'num_after=0'),
+            ('num_after=4', 'num_after=04'), ('num_after=4', 'num_after=4\u0662'),
+            ('num_before=4', 'num_before=1000000000'), ('num_before=4', 'num_before=+4'),
+            ('stack_begin_ns=10', 'stack_begin_ns=21'), ('stack_begin_ns=10', 'stack_begin_ns=-1'),
+            ('stack_end_ns=20', 'stack_end_ns=020'), ('stack_end_ns=20', 'stack_end_ns=10000000000000'),
+            ('captured=4', 'captured=3'), ('captured=4', 'captured=1000000'),
+            ('testing=2', 'testing=1000000'), ('unknown=0', 'unknown=00'),
+            ('sql_rows_wait=0 ', ''), ('sql_tx_wait=0', 'sql_tx_wait=0 sql_tx_wait=0'),
+            ('client_session=0', 'client_sessions=0'), ('truncated=false', 'truncated=true'),
+            ('parse_complete=true', 'parse_complete=1'),
+        ):
+            with self.subTest(replacement=(old, new)):
+                self.assertEqual(evidence.protocol_observation(phase20_output(baseline.replace(old, new))), '')
+        for event in (
+            phase20_output(baseline, Action='pass'), phase20_output(baseline, Package=PACKAGE),
+            phase20_output(baseline, Test=PHASE20_TEST + '/child'), phase20_output(baseline, Test='TestOther'),
+            phase20_output(baseline + ' extra=1'), phase20_output(baseline + ' token=' + MARKER),
+            phase20_output(baseline + '\r'), phase20_output(baseline + '\nsecond line'),
+            phase20_output(baseline, Output=baseline),
+        ):
+            with self.subTest(invalid=event):
+                self.assertEqual(evidence.protocol_observation(event), '')
+
+    def test_phase20_goroutine_samples_preserve_failing_command_observations(self):
+        original = PHASE20_ORIGINAL_OUTPUTS
+        baseline = phase20_sample('baseline round=0', 10, 20)
+        stopped = phase20_sample('stopped round=25', 20, 30)
+        final = phase20_sample('final round=25', 30, 40)
+        early_stopped = phase20_sample('stopped round=25', 2, 8)
+        early_final = phase20_sample('final round=25', 35, 39)
+        overlap_stopped = phase20_sample('stopped round=25', 19, 21)
+        overlap_final = phase20_sample('final round=25', 29, 31)
+        full = [*original[:2], early_stopped, early_final, baseline, baseline, original[2], overlap_stopped,
+                early_final, stopped, stopped, overlap_final, final, final, *original[3:]]
+        followup = [early_final, *original[:2], baseline, overlap_stopped, *original[2:4]]
+        expected = {'full-test': [*original[:2], baseline, original[2], stopped, final, *original[3:]],
+                    'default-test': [*original[:2], baseline, *original[2:4]]}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            private, public = root / 'private', root / 'public'
+            evidence.save(private / 'runner.json', {'source': {}, 'run': {}})
+            target = release.native_target()
+            raw = private / 'raw'
+            failure = dict(Action='fail', Package=PHASE20_PACKAGE, Test=PHASE20_TEST)
+            payloads = {}
+            for stage, lines in (('full-test', full), ('default-test', followup)):
+                events = [phase20_output(line) for line in lines]
+                events.append(failure)
+                payload = ''.join(json.dumps(event) + '\n' for event in events)
+                payloads[stage] = payload.encode('utf-8')
+                env = dict(os.environ, SPLICORE_UNIT_TEST_OUTPUT=payload)
+                command = [sys.executable, '-c', 'import os, sys; '
+                           'sys.stdout.buffer.write(os.environ["SPLICORE_UNIT_TEST_OUTPUT"].encode()); '
+                           f'sys.exit({EXIT})']
+                with (patch.object(evidence, 'test_context', return_value={}),
+                      patch.object(evidence, 'failure_snapshot'),
+                      self.assertRaises(release.LoggedFailure) as failed):
+                    release.run_logged(command, env, raw, stage, timeout=30)
+                self.assertEqual(failed.exception.exit_code, EXIT)
+            evidence.export(private, public, target, 'unit-test', 'release')
+            for stage, originals in (('full-test', 8), ('default-test', 4)):
+                with self.subTest(stage=stage):
+                    self.assertEqual((raw / f'{stage}.stdout').read_bytes(), payloads[stage])
+                    command = public / 'commands' / stage
+                    projected = command.with_suffix('.protocol-observations.jsonl').read_bytes()
+                    projected_lines = [json.loads(row)['Output'].rstrip('\n') for row in projected.splitlines()]
+                    self.assertEqual(projected_lines, expected[stage])
+                    self.assertEqual(sum(' event=goroutine_sample ' not in line for line in projected_lines), originals)
+                    for suffix in ('.stdout', '.failures.jsonl'):
+                        redacted = command.with_suffix(suffix).read_bytes()
+                        self.assertIn(b'[redacted]', redacted)
+                        self.assertNotIn(b'phase20_lifecycle', redacted)
+                        self.assertIn(b'"Action":"fail"', redacted)
+                    status = json.loads(command.with_suffix('.json').read_bytes())
+                    self.assertEqual(status['exit_code'], EXIT)
+                    self.assertEqual(status['result'], 'FAIL')
 
     def test_phase20_lifecycle_observation_total_limit(self):
         package = 'github.com/ike-sh/Splicore/internal/splicore/application'

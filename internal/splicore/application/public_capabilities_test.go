@@ -99,16 +99,28 @@ func TestPublicCapabilitiesPublicMetadata(t *testing.T) {
 			}
 		}
 		counts[item.Protocol] += len(item.QualifiedClients)
+		seenSnell := map[string]bool{}
 		for _, client := range item.QualifiedClients {
+			if item.Protocol == "snell" {
+				want := map[string]string{"mihomo": "1.19.34", "sing-box": "1.14.6"}
+				if want[client.Client] == "" || client.Version != want[client.Client] || seenSnell[client.Client] || !strings.Contains(client.Evidence, "UDP over TCP") || !strings.Contains(client.Evidence, "snell-interop") || item.WireVersion == "5" && !strings.Contains(client.Evidence, "no QUIC Proxy Mode") {
+					t.Errorf("Snell %s: pinned client or evidence scope differs: %+v", item.WireVersion, client)
+				}
+				seenSnell[client.Client] = true
+				continue
+			}
 			if client.Client == "" || client.Evidence != "" {
 				t.Errorf("%s: compatibility identity or empty public evidence contract violated: %+v", item.Protocol, client)
 			}
+		}
+		if item.Protocol == "snell" && len(seenSnell) != 2 {
+			t.Errorf("Snell %s: expected both fixed peer identities", item.WireVersion)
 		}
 	}
 	if len(snellVersions) != 3 || !snellVersions["4"] || !snellVersions["5"] || !snellVersions["6"] {
 		t.Fatal("Snell version capability missing", snellVersions)
 	}
-	for group, want := range map[string]int{"hysteria2": 2, "tuic": 2, "mieru": 2, "snell": 5, "trojan": 3, "vmess": 3} {
+	for group, want := range map[string]int{"hysteria2": 2, "tuic": 2, "mieru": 2, "snell": 6, "trojan": 3, "vmess": 3} {
 		if counts[group] != want {
 			t.Errorf("%s: qualified client membership changed: got %d, want %d", group, counts[group], want)
 		}

@@ -36,6 +36,12 @@ v0.6.5 release scope combines managed HTTP Proxy and SOCKS5 TCP/UDP.
 [UDP main qualification](https://github.com/ike-sh/Splicore/actions/runs/44883153262) ·
 [v0.6.5 scope](releases/v0.6.5.md)
 
+The pinned [Snell v4/v5/v6 base matrix](protocol/SNELL.md) exercises Mihomo
+and sing-box as independent processes, not as production dependencies. The
+frozen v0.6.7 Windows and supplementary WSL2 payload baseline is separate from
+current native qualification, product export and managed rotation evidence.
+Optional peer modes and reuse gaps remain outside the base claim.
+
 The capability and direction matrices record current protocol boundaries and
 independent-peer evidence. [Capabilities](architecture/CAPABILITY_MATRIX.md) · [Direction audit](architecture/INBOUND_OUTBOUND_MATRIX.md)
 Review the [historical inventory](../distribution/historical-features.json)

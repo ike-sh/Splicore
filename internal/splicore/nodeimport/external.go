@@ -337,12 +337,23 @@ func externalCandidate(format string, n externalNode) (Candidate, error) {
 		if n.Password != "" || n.UUID != "" || n.Username != "" || n.Version < 4 || n.Version > 6 || n.TLS != nil || n.SNI != "" || len(n.ALPN) > 0 {
 			return c, unsupported()
 		}
-		c.Node.Protocol = sm.Key(n.Version)
-		if n.Version != 4 {
-			if n.Reuse != nil || n.ObfsMode != "" || n.ObfsHost != "" || n.ObfsM != nil || n.Network != "" || n.UDP != nil && !*n.UDP {
+		version := n.Version
+		if version == 5 {
+			if format != "mihomo" {
+				return c, unsupported() // sing-box has no v5 outbound.
+			}
+			version = 4 // Mihomo accepts the v5 label but uses the v4 client subset.
+		}
+		if format == "mihomo" && n.UDP == nil {
+			disabled := false
+			n.UDP = &disabled // Unlike the native node default, omitted Mihomo UDP is off.
+		}
+		c.Node.Protocol = sm.Key(version)
+		if version == 6 {
+			if n.Reuse != nil || n.ObfsMode != "" || n.ObfsHost != "" || n.ObfsM != nil || n.Network != "" || n.UDP != nil && (format != "mihomo" || !*n.UDP) {
 				return c, unsupported()
 			}
-			options = map[string]int{"version": n.Version}
+			options = map[string]int{"version": version}
 		} else {
 			s := sm.ClientOptions{Version: 4, UDP: n.UDP}
 			if n.Reuse != nil {

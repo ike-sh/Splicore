@@ -39,7 +39,7 @@ Do not edit SQLite rows to bypass the application contract.
 Create server listeners through protocol-specific managed documents, then plan
 and apply them with revision guards. Client nodes use separate protocol,
 transport, security, endpoint and credential fields. See [VLESS/Vision](protocol/VLESS.md),
-[FinalMask](architecture/FINALMASK.md), [AnyTLS server](configuration/inbound/anytls.md)
+[FinalMask](architecture/FINALMASK.md), [managed Snell](protocol/SNELL.md), [AnyTLS server](configuration/inbound/anytls.md)
 and [AnyTLS client](configuration/outbound/anytls.md) for accepted settings.
 See also [NaiveProxy](architecture/NAIVE.md), [mKCP](architecture/MKCP.md),
 [XHTTP](architecture/XHTTP.md) and [Hysteria transport](architecture/HYSTERIA_TRANSPORT.md)

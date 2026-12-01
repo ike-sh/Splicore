@@ -20,7 +20,7 @@ MIB = 1024 * 1024
 ARTIFACT_LIMIT = 24 * MIB
 FILE_LIMIT = 2 * MIB
 FILE_COUNT = 512
-STAGE = r'(?:release-build|(?:default|full)-(?:build|vet|test)|race(?:-test)?|product-smoke)'
+STAGE = r'(?:release-build|(?:default|full)-(?:build|vet|test)|race(?:-test)?|product-smoke|snell-interop)'
 NAME = r'[A-Za-z0-9_.:@/+%\[\]=-]{1,400}'
 STAMP = r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,12})?(?:Z|[+-]\d\d:\d\d)'
 ENDPOINT = r'(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|192\.0\.2\.29|\[2001:db8::29\]):\d{1,5}'
@@ -195,10 +195,10 @@ def local_sockets():
     return rows[:64]
 
 
-def failure_snapshot(path, env):
+def failure_snapshot(path, env, *, writer):
     try:
-        save(path, {'recorded_at': timestamp(), 'resources': resources(), 'network': namespace(env),
-                    'local_sockets': local_sockets()})
+        writer(path, {'recorded_at': timestamp(), 'resources': resources(), 'network': namespace(env),
+                      'local_sockets': local_sockets()})
     except Exception:
         # This snapshot is advisory and must preserve the command's exit status.
         print('Failure snapshot unavailable', flush=True)
@@ -318,10 +318,38 @@ PHASE20_LIFECYCLE_FIELDS = (
     r'baseline=' + PHASE20_COUNT + r' actual=' + PHASE20_COUNT + r' limit=' + PHASE20_COUNT,
     r'phase20_lifecycle stage=final round=25 event=complete result=ok',
 )
+PHASE20_SAMPLE_SCOPES = ('baseline round=0', 'stopped round=25', 'final round=25')
+# The snapshot uses a fixed-size buffer; six digits suffice for captured headers
+# and keep even the widest sample within the existing 512-byte output allowance.
+PHASE20_SAMPLE_COUNT = r'(?:0|[1-9][0-9]{0,5})'
+PHASE20_SAMPLE_NS = r'(?:0|[1-9][0-9]{0,12})'
+PHASE20_SAMPLE_CATEGORIES = ('testing', 'sql_opener', 'sql_tx_wait', 'sql_rows_wait', 'echo_accept',
+                             'echo_connection', 'client_listener', 'client_session', 'client_udp',
+                             'runtime_background', 'unknown')
+PHASE20_SAMPLE_FIELDS = re.compile(
+    r'phase20_lifecycle stage=(?P<scope>' + '|'.join(PHASE20_SAMPLE_SCOPES) + r') '
+    r'event=goroutine_sample result=observed num_before=[1-9][0-9]{0,8} num_after=[1-9][0-9]{0,8} '
+    r'stack_begin_ns=(?P<begin>' + PHASE20_SAMPLE_NS + r') stack_end_ns=(?P<end>' + PHASE20_SAMPLE_NS + r') '
+    r'captured=(?P<captured>' + PHASE20_SAMPLE_COUNT + r') truncated=(?P<truncated>true|false) '
+    r'parse_complete=(?P<parse_complete>true|false)'
+    + ''.join(f' {name}=(?P<{name}>{PHASE20_SAMPLE_COUNT})' for name in PHASE20_SAMPLE_CATEGORIES)
+)
 SENSITIVE_OBSERVATION = re.compile(
     r'(?:authorization|cookie|set-cookie|password|passwd|psk|private[_-]?key|secret|token|bearer|credential|api[_-]?key)\s*[:=]',
     re.IGNORECASE,
 )
+
+
+def phase20_goroutine_sample(body):
+    match = PHASE20_SAMPLE_FIELDS.fullmatch(body)
+    if not match:
+        return None
+    begin, end = int(match['begin']), int(match['end'])
+    if begin > end or (match['truncated'] == 'true' and match['parse_complete'] == 'true'):
+        return None
+    if sum(int(match[name]) for name in PHASE20_SAMPLE_CATEGORIES) != int(match['captured']):
+        return None
+    return match['scope'], begin, end
 
 
 def protocol_observation(event):
@@ -356,8 +384,12 @@ def protocol_observation(event):
         site = re.match(re.escape(source) + r':[1-9]\d{0,5}: ', line)
     else:
         return ''
-    if site and any(re.fullmatch(pattern, line[site.end():]) for pattern in fields):
-        return line
+    if site:
+        body = line[site.end():]
+        if any(re.fullmatch(pattern, body) for pattern in fields):
+            return line
+        if fields is PHASE20_LIFECYCLE_FIELDS and line.isascii() and phase20_goroutine_sample(body) is not None:
+            return line
     return ''
 
 
@@ -365,6 +397,9 @@ def protocol_observations(path):
     """Preserve the selected fixture observations outside the general log tail."""
     scanned = 0
     lines = []
+    # Only the near-count samples participate in this command-local sequence.
+    next_sample = 0
+    previous_end = 0
     limit = b'{"Evidence":"protocol observation scan reached its limit"}\n'
     with path.open('rb') as stream:
         for raw in stream:
@@ -378,8 +413,17 @@ def protocol_observations(path):
                 event = json.loads(raw)
             except ValueError:
                 continue
-            if protocol_observation(event):
-                lines.append((safe_event(raw, include_phase20=True) + '\n').encode('utf-8'))
+            if not (observation := protocol_observation(event)):
+                continue
+            sample = phase20_goroutine_sample(observation.partition(': ')[2])
+            if sample is not None:
+                scope, begin, end = sample
+                if (next_sample >= len(PHASE20_SAMPLE_SCOPES) or scope != PHASE20_SAMPLE_SCOPES[next_sample]
+                        or begin < previous_end):
+                    continue
+                next_sample += 1
+                previous_end = end
+            lines.append((safe_event(raw, include_phase20=True) + '\n').encode('utf-8'))
     return b''.join(lines)
 
 
@@ -520,6 +564,7 @@ def peer_logs(root):
 def peer_identity(reference, compiler):
     pinned = read_json(reference / 'REFERENCE_MANIFEST.json') or {}
     sources = dict(xray=read_json(reference / 'xray/reference.json'), snell=pinned.get('snell'),
+                   mihomo=pinned.get('mihomo'), sing_box=pinned.get('sing-box'),
                    wireguard=pinned.get('wireguard'), windows_race_toolchain=read_json(compiler / 'toolchain.json'))
     fields = {'version': r'v[\d.]+', 'binary_sha256': r'[a-f0-9]{64}', 'archive_sha256': r'[a-f0-9]{64}',
               'sha256': r'[a-f0-9]{64}', 'source': r'scripts/dev/wireguard-peer',
@@ -528,6 +573,107 @@ def peer_identity(reference, compiler):
     return {name: {field: value[field] for field, pattern in fields.items()
                    if isinstance(value.get(field), str) and re.fullmatch(pattern, value[field])}
             for name, value in sources.items() if isinstance(value, dict)}
+
+
+SNELL_CASE = r'(?:mihomo|sing-box|splicore)-v[456]--(?:mihomo|sing-box|splicore)-v[456]'
+SNELL_OUTCOMES = ('PASS', 'FAIL', 'NOT_EXECUTED')
+SNELL_PHASES = ('export-correct', 'manual-wrong', 'restart-correct', 'rotation-old', 'rotation-new',
+                'native-correct', 'native-wrong')
+
+
+SNELL_STEPS = ('setup', 'export', 'application', 'stop_and_rebind', 'restore_start',
+               'restore_listener', 'restore_export', 'restore_identity', 'rotation_apply')
+SNELL_ERRORS = ('OSError', 'TimeoutError', 'PermissionError', 'FileNotFoundError',
+                'ValueError', 'RuntimeError', 'KeyError', 'ConnectionRefusedError')
+
+
+def snell_lifecycle_event(event, phase):
+    kind = event.get('kind')
+    if phase not in (*SNELL_PHASES, 'setup', 'final') or kind not in (
+        'core_cleanup', 'core_not_alive_before_shutdown', 'checkpoint', 'stage_error', 'binding_stats',
+    ):
+        return None
+    row = {'case': event['case'], 'phase': phase, 'kind': kind}
+
+    def add_typed(source, fields, convert):
+        if isinstance(source, dict):
+            for key in fields:
+                val = source.get(key)
+                if convert(val):
+                    row[key] = val
+
+    if kind == 'core_cleanup':
+        add_typed(event, ('pass_check',), lambda v: type(v) is bool)
+        proc = event.get('process')
+        add_typed(proc, ('started', 'already_exited', 'graceful_timeout', 'terminate', 'kill'), lambda v: type(v) is bool)
+        value_is_code = lambda v: type(v) is int and -(1 << 31) <= v < 1 << 32
+        add_typed(proc, ('graceful_cli_exit', 'returncode'), value_is_code)
+        rebind = event.get('port_rebind')
+        add_typed(rebind, ('rebound',), lambda v: type(v) is bool)
+        add_typed(rebind, ('errno', 'winerror'), value_is_code)
+    elif kind in ('checkpoint', 'stage_error'):
+        if event.get('step') in SNELL_STEPS:
+            row['step'] = event['step']
+        error = event.get('error')
+        if isinstance(error, dict) and error.get('type') in SNELL_ERRORS:
+            row['error_type'] = error['type']
+    elif kind == 'binding_stats':
+        add_typed(event, ('idle',), lambda v: type(v) is bool)
+        if isinstance(event.get('delta'), dict) and type(event['delta'].get('pass')) is bool:
+            row['binding_delta_pass'] = event['delta']['pass']
+    return row
+
+
+def snell_matrix(folder):
+    summary = read_json(folder / 'summary.json') or {}
+    raw = folder / 'results.jsonl'
+    if not raw.is_file() or not plain_file(raw):
+        return None
+    cases = {}
+    case_data = summary.get('cases')
+    for name, values in (case_data.items() if isinstance(case_data, dict) else ()):
+        if re.fullmatch(SNELL_CASE, name) and isinstance(values, dict):
+            cases[name] = {k: values[k] for k in SNELL_OUTCOMES if type(values.get(k)) is int and 0 <= values[k] <= 30}
+            if type(values.get('checks_pass')) is bool:
+                cases[name]['checks_pass'] = values['checks_pass']
+    rows, lifecycle = [], []
+    with raw.open('rb') as stream:
+        # Qualification has exactly 252 payload outcomes; bound failure processing too.
+        for _ in range(512):
+            data = stream.readline(32769)
+            if not data or len(data) > 32768:
+                break
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or not re.fullmatch(SNELL_CASE, str(event.get('case', ''))):
+                continue
+            phase, outcome = event.get('phase'), event.get('outcome')
+            kind, addr = event.get('transport'), event.get('address_kind')
+            if len(lifecycle) < 128 and (observation := snell_lifecycle_event(event, phase)) is not None:
+                lifecycle.append(observation)
+            if phase not in SNELL_PHASES or outcome not in SNELL_OUTCOMES or kind not in ('tcp', 'udp') or addr not in ('ipv4', 'ipv6', 'domain'):
+                continue
+            row = {'case': event['case'], 'phase': phase, 'outcome': outcome, 'transport': kind, 'address_kind': addr}
+            for name in ('request_sha256', 'expected_reply_sha256'):
+                val = event.get(name)
+                if isinstance(val, str) and re.fullmatch(r'[a-f0-9]{64}', val):
+                    row[name] = val
+            trace = event.get('trace')
+            if isinstance(trace, dict) and type(trace.get('response_bytes')) is int and 0 <= trace['response_bytes'] <= 65535:
+                row['response_bytes'] = trace['response_bytes']
+                val = trace.get('response_sha256')
+                if isinstance(val, str) and re.fullmatch(r'[a-f0-9]{64}', val):
+                    row['response_sha256'] = val
+            for name in ('target_threads_joined', 'processes_alive'):
+                if type(event.get(name)) is bool:
+                    row[name] = event[name]
+            if type(event.get('target_ingress')) is int and 0 <= event['target_ingress'] <= 65535:
+                row['target_ingress'] = event['target_ingress']
+            # Never serialize diagnostic strings, command/config content, or raw wire data.
+            rows.append(row)
+    return {'schema': 1, 'passed': summary.get('passed') is True, 'cases': cases, 'trials': rows, 'lifecycle': lifecycle}
 
 
 def performance_summary(path):
@@ -620,6 +766,8 @@ def export(private, public, target, label, kind):
                 add(key, json_bytes({field: value[field] for field in fields if type(value.get(field)) in (bool, int)}))
         else:
             add(key, projected_log(path))
+    if kind == 'release' and (matrix := snell_matrix(private / 'raw/snell-interop-matrix')) is not None:
+        add('snell-interop-matrix.json', json_bytes(matrix))
     summary_file = private / 'raw/summary.json'
     if summary_file.is_file() and (value := read_json(summary_file)) is not None:
         fields = ('classification', 'target', 'power_loss', 'native_startup', 'native_traffic', 'native_full_qualification')
