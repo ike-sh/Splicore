@@ -62,6 +62,9 @@ checks separately with maintainer authorization.
 
 The [release qualification contract](releases/QUALIFICATION.md) defines the
 shared PR, main and Tag gates and the evidence available for troubleshooting.
+Passing qualification is not release approval. Use the [publication runbook](releases/PUBLICATION.md)
+for independent Draft acceptance and the separate maintainer dispatch; do not
+use a development branch or a qualifying PR to publish.
 Optional reference peers must be pinned and used only in test code.
 Run `python3 -m unittest discover -s scripts/dev -p 'test_*.py'` to verify guard
 rejection cases without creating another source checkout.

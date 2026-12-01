@@ -25,9 +25,16 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       version: ${{ steps.identity.outputs.version }}
       commit: ${{ steps.identity.outputs.commit }}
+      tag_object_sha: ${{ steps.identity.outputs.tag_object_sha }}
+      tree: ${{ steps.identity.outputs.tree }}
+      main_run_id: ${{ steps.identity.outputs.main_run_id }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
         with:
@@ -38,6 +45,7 @@ jobs:
         id: identity
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -56,6 +64,7 @@ jobs:
               f.write('version=' + m['version'] + '\ncommit=' + m['commit'] + '\n')
           print(json.dumps(m))
           PY
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then python3 scripts/qualification/publication_ready.py prepare; fi
 
   build:
     name: build (${{ matrix.target }})
@@ -250,15 +259,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
+      actions: read # Verify the active canonical tag run and its Draft job before staging.
       contents: write
     outputs:
       id: ${{ steps.stage.outputs.id }}
       snapshot_sha256: ${{ steps.stage.outputs.snapshot_sha256 }}
       sums_sha256: ${{ steps.stage.outputs.sums_sha256 }}
+      snapshot_json: ${{ steps.stage.outputs.snapshot_json }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -270,6 +282,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ needs.prepare.outputs.tag_object_sha }}
+          RELEASE_TREE: ${{ needs.prepare.outputs.tree }}
         run: python3 scripts/qualification/release-draft.py stage --payload build/payload --output build/draft-roundtrip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -309,12 +323,14 @@ jobs:
         run: |
           python scripts/qualification/evidence.py fingerprint --private "$RUNNER_TEMP/splicore-private" \
             --target '${{ matrix.target }}' --label '${{ matrix.os }}' --kind product-smoke
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download candidate for native smoke
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: needs.draft.result != 'success'
         with:
           name: release-candidate
           path: build/downloaded-candidate
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download Draft round trip for native smoke
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: needs.draft.result == 'success'
         with:
           name: release-draft-roundtrip
@@ -342,6 +358,13 @@ jobs:
           target: ${{ matrix.target }}
           label: ${{ matrix.os }}
           kind: product-smoke
+      - name: Bind the verified native smoke subject
+        shell: bash
+        env:
+          SMOKE_TARGET: ${{ matrix.target }}
+          DRAFT_ID: ${{ needs.draft.outputs.id }}
+          DRAFT_SNAPSHOT_SHA256: ${{ needs.draft.outputs.snapshot_sha256 }}
+        run: python scripts/qualification/publication_ready.py smoke-subject
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -350,34 +373,38 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  authorize-publication:
-    needs: [draft, download-test]
-    if: >-
-      !cancelled() && needs.download-test.result == 'success' &&
-      needs.draft.result == 'success'
+  publication-ready:
+    needs: [prepare, build, windows-race, environment-diff, assemble, draft, download-test]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && success()
     runs-on: ubuntu-24.04
-    steps:
-      - name: Require both verified native smoke jobs
-        run: echo 'Both native smoke jobs passed for the verified asset round trip.'
-
-  publish:
-    needs: [prepare, draft, authorize-publication]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.authorize-publication.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
-      contents: write
+      actions: read
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Recheck the draft asset snapshot and publish by ID
+      - name: Verify actual qualification and bind Draft round trip
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          RELEASE_TREE: ${{ needs.prepare.outputs.tree }}
+          TAG_OBJECT_SHA: ${{ needs.prepare.outputs.tag_object_sha }}
+          MAIN_RUN_ID: ${{ needs.prepare.outputs.main_run_id }}
           DRAFT_ID: ${{ needs.draft.outputs.id }}
+          DRAFT_SNAPSHOT_JSON: ${{ needs.draft.outputs.snapshot_json }}
           DRAFT_SNAPSHOT_SHA256: ${{ needs.draft.outputs.snapshot_sha256 }}
-          PUBLICATION_GATE: ${{ needs.authorize-publication.result }}
-        run: python3 scripts/qualification/release-draft.py publish
+          DRAFT_SUMS_SHA256: ${{ needs.draft.outputs.sums_sha256 }}
+        run: python3 scripts/qualification/publication_ready.py create
+      - name: Upload publication-ready evidence only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: publication-ready-r${{ github.run_id }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/PUBLICATION-READY.json
+          if-no-files-found: error
+          retention-days: 14

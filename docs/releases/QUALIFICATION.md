@@ -90,11 +90,17 @@ A Tag push must match the distribution version and the exact `origin/main`
 commit. The `draft` job stages a new Draft after build, Race, assembly and
 provenance checks. It downloads all five assets by ID and verifies their
 GitHub SHA256 digests and the exact candidate checksum list. Both native
-smoke jobs use the verified download. `authorize-publication` requires a
-successful draft and both jobs. The Tag-only `publish` job rechecks the
-Draft ID, Tag commit and asset snapshot before making that draft public.
-On smoke failure the draft and diagnostic evidence remain available for review.
-A new staging attempt rejects any existing Draft or Release for the same Tag.
+smoke jobs use the verified Draft download. The Tag-only `publication-ready`
+job records the release identity **without publishing**. A successful Tag
+run leaves a Draft, not an authorization to make it public. On failure the
+available Draft and diagnostic evidence remain for review. New staging
+rejects any existing Draft or Release for the same Tag.
+
+After independent acceptance, only a separate manual dispatch of the
+[publication workflow](../../.github/workflows/publish-release.yml) from
+reviewed `main` may publish the existing Draft. It must not build, upload or
+replace assets. See the [release publication runbook](PUBLICATION.md) for the
+review record, maintainer decision, failure handling and trust boundary.
 
 ## Runner fingerprints
 
@@ -167,4 +173,4 @@ on Linux or Windows. The tests exercise original exit propagation, bounded
 redacted failure evidence, artifact and retry provenance, five-asset draft
 inventory, downloads by asset ID and publication blocking after smoke failure.
 PR and main runs exercise real candidate packaging and native downloaded smoke.
-Formal Draft creation and public release mutation occur only on a version Tag.
+Only a version Tag push creates a formal Draft. Only the distinct reviewed-main manual publication workflow can make that existing Draft public after independent acceptance and an explicit owner decision. These are properties of the reviewed workflows, not repository-wide access controls.
