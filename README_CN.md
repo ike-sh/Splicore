@@ -6,13 +6,16 @@ sing-box 或 Mihomo 代理核心进程，也不提供桌面 UI。
 
 ## 下载和验证
 
-在 GitHub 选择最新公开版本及对应平台。v0.6.7 提供 Linux amd64 的
-`splicore-v0.6.7-linux-amd64.tar.gz` 和 Windows amd64 的
-`splicore-v0.6.7-windows-amd64.zip`，对应离线源码包为
-`splicore-v0.6.7-source.tar.gz`。从同一个 Release 下载 `SHA256SUMS`。
-Linux 可用 `sha256sum --ignore-missing -c SHA256SUMS`。Windows 使用
-`Get-FileHash -Algorithm SHA256 ./splicore-v0.6.7-windows-amd64.zip` 核对对应条目。
+在 GitHub 选择最新公开版本及对应平台。Linux amd64 包名为
+`splicore-<version>-linux-amd64.tar.gz`，Windows amd64 为
+`splicore-<version>-windows-amd64.zip`，对应离线源码包为
+`splicore-<version>-source.tar.gz`（`<version>` 包含 `v` 前缀）。从同一个 Release 下载
+`SHA256SUMS`。Linux 可用 `sha256sum --ignore-missing -c SHA256SUMS`；Windows 对已下载包
+执行 `Get-FileHash -Algorithm SHA256 <下载的包>`，核对对应条目。
 [最新公开版本](https://github.com/ike-sh/Splicore/releases/latest) · [v0.6.7 发行说明](docs/releases/v0.6.7.md)
+
+[源码发行说明：v0.6.8](docs/releases/v0.6.8.md) 记录受管 Snell 轮换和固定对端
+资格范围。公开资产以 GitHub Releases 为准；源码说明不代表已经发布。
 解压后只有一个主程序 `splicore` / `splicore.exe`，以及许可证、示例、RUNNING.md
 和内部文件校验清单。运行不需要 Go 或 WSL。提供 SHA256，没有声称数字签名。
 

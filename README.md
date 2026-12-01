@@ -15,24 +15,27 @@ Naive H2/H3 lifecycle repair, qualified fixture/evidence improvements, retained
 historical root-cause boundaries, and the native amd64 qualification scope.
 [Latest release](https://github.com/ike-sh/Splicore/releases/latest) · [v0.6.7 notes](docs/releases/v0.6.7.md)
 
+[Source release notes: v0.6.8](docs/releases/v0.6.8.md) cover managed Snell
+rotation and the pinned-peer qualification scope. For public assets, use the
+GitHub Releases page; source notes alone do not indicate publication.
+
 ## Downloads
 
 Splicore uses the `AMD64_ONLY` support policy. Linux amd64 and Windows amd64
 are the official CI and release targets. ARM64 packages in v0.6.4 are historical
 `BUILD_ONLY` assets. Formal ARM64 support is paused.
 
-| Platform | v0.6.7 archive | Release archive qualification |
+| Platform | Archive pattern (`<version>` includes `v`) | Release archive qualification |
 | --- | --- | --- |
-| Linux amd64 | `splicore-v0.6.7-linux-amd64.tar.gz` | Native tests, Linux Race and downloaded smoke |
-| Windows amd64 | `splicore-v0.6.7-windows-amd64.zip` | Native tests, Windows Race and downloaded smoke |
+| Linux amd64 | `splicore-<version>-linux-amd64.tar.gz` | Native tests, Linux Race and downloaded smoke |
+| Windows amd64 | `splicore-<version>-windows-amd64.zip` | Native tests, Windows Race and downloaded smoke |
 
 Download `SHA256SUMS` from the same release as your archive and verify the hash
 before extraction. With a single archive on Linux, use
-`sha256sum --ignore-missing -c SHA256SUMS`. On Windows, compare
-`Get-FileHash -Algorithm SHA256 .\splicore-v0.6.7-windows-amd64.zip` with the
-matching line. `RELEASE_MANIFEST.json` records the source identity, platforms
-and checksums. The corresponding offline source archive is
-`splicore-v0.6.7-source.tar.gz`.
+`sha256sum --ignore-missing -c SHA256SUMS`. On Windows, use
+`Get-FileHash -Algorithm SHA256 <downloaded archive>` and compare the matching
+line. `RELEASE_MANIFEST.json` records the source identity, platforms and
+checksums. The corresponding source archive is `splicore-<version>-source.tar.gz`.
 [Latest release](https://github.com/ike-sh/Splicore/releases/latest)
 
 Each platform archive includes one executable, build metadata, examples and
