@@ -90,8 +90,16 @@ def verify_windows_underlay(event_log, cases):
 
 
 def validate(root, result, target, profile, event_log=None):
-    tests = {name.removeprefix(PREFIX): action for name, action in result['tests'].items()}
+    hosted = bool(os.environ.get('GITHUB_ACTIONS'))
     policy = json.loads((root / 'distribution/qualification-profile.json').read_text())
+    if hosted and target == 'windows-amd64' and profile == 'default':
+        # This proof depends on the *original* unredacted child event stream.
+        verify_windows_underlay(event_log, policy['windows_file_underlay'])
+    gates = json.loads((root / 'distribution/feature-gates.json').read_text()) if profile != 'default' else None
+    return identity_projection(result['tests'], target, profile, hosted=hosted, policy=policy, gates=gates)
+
+
+def required_behaviors(target, profile, *, hosted, policy, gates):
     required = {
         'internal/splicore/clientruntime/TestPhase15OwnedNetworkLifecycle10x',
         'internal/splicore/clientruntime/TestPhase15UDPCancellationCloseJoin',
@@ -122,7 +130,6 @@ def validate(root, result, target, profile, event_log=None):
     if profile != 'race':
         required.update(RUNTIME_CASES)
     if profile != 'default':
-        gates = json.loads((root / 'distribution/feature-gates.json').read_text())
         for feature in gates['features']:
             for path, names in feature['tests'].items():
                 if profile == 'race' and path.startswith('cmd/'):
@@ -133,12 +140,18 @@ def validate(root, result, target, profile, event_log=None):
                     continue
                 required.update(str(PurePosixPath(path).parent / name) for name in names)
         required.add('internal/splicore/engine/native/TestSnellV5IPv6UnderlayAndUDP443/false')
-    if os.environ.get('GITHUB_ACTIONS'):
+    if hosted:
         required.add('internal/splicore/streamtransport/hysteria/' + SYMLINK_TEST)
         if target == 'windows-amd64' and profile == 'default':
             cases = policy['windows_file_underlay']
-            verify_windows_underlay(event_log, cases)
             required.update(f'{package}/{name}' for package, names in cases.items() for name in names)
+    return required
+
+
+def identity_projection(identities, target, profile, *, hosted, policy, gates):
+    """Apply the selection/skip rules to terminal identities, not private event-log proofs."""
+    tests = {name.removeprefix(PREFIX): action for name, action in identities.items()}
+    required = required_behaviors(target, profile, hosted=hosted, policy=policy, gates=gates)
     missing = sorted(name for name in required if tests.get(name) != 'pass')
     if missing:
         raise RuntimeError('Missing/failed/skipped required behaviors: ' + ', '.join(missing))
