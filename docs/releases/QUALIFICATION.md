@@ -48,7 +48,11 @@ path resolves inside a source checkout), pass `--evidence-dir` with a directory
 outside source checkouts. This does not change `--output`, the target's
 `qualification.json`, package layout, or the temporary runtime directory used
 for Windows state reopen tests. Official CI still supplies its explicit
-`RUNNER_TEMP` evidence layout.
+`RUNNER_TEMP` evidence layout. Stage metadata is created without overwriting
+existing entries; any later policy update replaces only that run's regular,
+single-link record. A failure snapshot also never overwrites an existing entry.
+Use a directory and ancestors controlled by the runner, not a directory tree
+that other processes can concurrently rename or modify.
 
 Persistence qualification requires `TestCommitWitnessFailClosed`,
 `TestCommitWitnessLegacyLifecycle`, and `TestPersistenceReliability` in every

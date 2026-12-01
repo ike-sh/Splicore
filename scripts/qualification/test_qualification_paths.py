@@ -1,14 +1,18 @@
 """Regression tests for the qualification wrapper's evidence path contract.
 
 Go and Snell probes are mocked here. The standalone argument guard is exercised
-at its real output-creation boundary, before it can start a peer.
+at its real output-creation boundary, before it can start a peer. Stage metadata
+checks use a synthetic subprocess and real filesystem entries in a temp fixture.
 """
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import errno
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -207,6 +211,375 @@ class QualificationEvidencePaths(unittest.TestCase):
                     self.assertEqual(got.exception.code,2)
                     self.assertIn('--out must not target a source checkout',err.getvalue())
             self.assertFalse(where.exists())
+
+
+class StageEvidencePaths(unittest.TestCase):
+    STAGE = 'default-test'
+    TARGET = 'windows-amd64'
+    EXIT = 23
+    PROTECTED = b'{"checkout": "protected fixture"}\n'
+    FOREIGN = b'{"origin": "another writer"}\n'
+    POLICY_ERROR = 'Missing/failed/skipped required behaviors: '
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.checkout = root / 'checkout'
+        self.checkout.mkdir()
+        (self.checkout / '.git').mkdir()
+        (self.checkout / 'go.mod').touch()
+        self.protected = self.checkout / 'protected.json'
+        self.protected.write_bytes(self.PROTECTED)
+        self.absent = self.checkout / 'must-stay-absent.json'
+        self.raw = root / 'evidence'
+        self.raw.mkdir()
+        self.metadata = self.raw / (self.STAGE + '.json')
+        self.sidecar = self.raw / (self.STAGE + '.failure.json')
+        self.marker = root / 'child-started'
+        self.events = root / 'fixture-events'
+        self.events.write_bytes(b'fixture stdout\n')
+        profile = self.checkout / 'distribution/qualification-profile.json'
+        profile.parent.mkdir()
+        profile.write_bytes(b'{}\n')
+
+        self.log = io.StringIO()
+        mocks = ExitStack()
+        self.addCleanup(mocks.close)
+        mocks.enter_context(patch.object(release, 'ROOT', self.checkout))
+        mocks.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': ''}))
+        mocks.enter_context(redirect_stdout(self.log))
+        # Do not start Go or consult host resources/network for evidence context.
+        mocks.enter_context(patch.object(release.evidence, 'test_context', return_value={}))
+        mocks.enter_context(patch.object(release.evidence, 'resources', return_value={'logical_cpus': 1}))
+        mocks.enter_context(patch.object(release.evidence, 'namespace', return_value={'private': False}))
+        mocks.enter_context(patch.object(release.evidence, 'local_sockets', return_value=[]))
+
+    def run_stage(self, exit_code=0, *, directory=None, stage=None, competing_metadata=False, runner=None, **options):
+        script = (
+            'from pathlib import Path\n'
+            'import sys\n'
+            'Path(sys.argv[1]).write_bytes(b"child started\\n")\n'
+            'sys.stdout.buffer.write(Path(sys.argv[2]).read_bytes())\n'
+            'sys.stderr.buffer.write(b"fixture stderr\\n")\n'
+            'if len(sys.argv) > 4:\n'
+            '    with Path(sys.argv[4]).open("xb") as stream:\n'
+            '        stream.write(bytes.fromhex(sys.argv[5]))\n'
+            'raise SystemExit(int(sys.argv[3]))\n'
+        )
+        args = [sys.executable, '-I', '-S', '-c', script,
+                str(self.marker), str(self.events), str(exit_code)]
+        if competing_metadata:
+            args.extend((str(self.metadata), self.FOREIGN.hex()))
+        return (runner or release.run_logged)(args, os.environ.copy(), directory or self.raw,
+                                             stage or self.STAGE, timeout=30, **options)
+
+    def run_policy_ready_stage(self):
+        # Keep this fixture aligned with the real default policy without copying
+        # its required suite here. Only the child events are synthetic.
+        policy = release.qualification_policy
+        with self.assertRaisesRegex(RuntimeError, '^' + self.POLICY_ERROR) as missing:
+            policy.validate(self.checkout, {'tests': {}}, self.TARGET, 'default')
+        required = str(missing.exception).removeprefix(self.POLICY_ERROR).split(', ')
+        with self.events.open('w', encoding='utf-8') as stream:
+            for name in required:
+                package, separator, test = name.partition('/Test')
+                self.assertTrue(package and separator and test, name)
+                stream.write(json.dumps(dict(Action='pass', Package=policy.PREFIX + package,
+                                             Test='Test' + test)) + '\n')
+        return self.run_stage()
+
+    def check_stage(self, result):
+        release.check_behavior(result, self.raw, self.STAGE, self.TARGET, 'default')
+
+    def make_symlink(self, link, target):
+        try:
+            link.symlink_to(target)
+        except OSError as error:
+            if os.name == 'nt' and getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Windows file symlinks require Developer Mode or SeCreateSymbolicLinkPrivilege')
+            raise
+        self.assertTrue(link.is_symlink())
+        return os.readlink(link)
+
+    def make_hardlink(self, target, link):
+        try:
+            os.link(target, link)
+        except OSError as error:
+            unsupported = {getattr(errno, name, None) for name in ('ENOSYS', 'ENOTSUP', 'EOPNOTSUPP')}
+            if error.errno in unsupported - {None} or getattr(error, 'winerror', None) in {1, 50}:
+                self.skipTest(f'Temporary filesystem does not support hard links: {error}')
+            raise
+        self.assertTrue(link.samefile(target))
+        self.assertEqual(link.lstat().st_nlink, 2)
+
+    def assert_unchanged(self, path, expected):
+        actual = path.read_bytes()
+        self.assertEqual(hashlib.sha256(actual).hexdigest(), hashlib.sha256(expected).hexdigest())
+        self.assertEqual(actual, expected)
+
+    def assert_checkout_protected(self):
+        self.assert_unchanged(self.protected, self.PROTECTED)
+        with self.assertRaises(FileNotFoundError):
+            self.absent.lstat()
+
+    def assert_initial_rejected(self, directory=None, stage=None, **options):
+        directory = directory or self.raw
+        before = sorted(directory.iterdir())
+        with self.assertRaisesRegex(RuntimeError, '^refusing existing stage evidence: '):
+            self.run_stage(directory=directory, stage=stage, **options)
+        self.assertEqual(sorted(directory.iterdir()), before)
+        self.assertFalse(self.marker.exists(), 'preflight must reject before spawning the child')
+        self.assert_checkout_protected()
+
+    def move_owned_metadata(self):
+        original = self.metadata.with_name('original-stage.json')
+        original_bytes = self.metadata.read_bytes()
+        self.metadata.rename(original)
+        return original, original_bytes
+
+    def assert_update_rejected(self, result):
+        before = sorted(self.raw.iterdir())
+        with self.assertRaisesRegex(RuntimeError, 'stage metadata|unsafe stage evidence entry'):
+            self.check_stage(result)
+        self.assertEqual(sorted(self.raw.iterdir()), before)
+        self.assert_checkout_protected()
+
+    def assert_snapshot_saved(self):
+        info = self.sidecar.lstat()
+        self.assertTrue(stat.S_ISREG(info.st_mode))
+        self.assertEqual(info.st_nlink, 1)
+        snapshot = json.loads(self.sidecar.read_bytes())
+        self.assertIn('recorded_at', snapshot)
+        self.assertEqual(snapshot['resources'], {'logical_cpus': 1})
+        self.assertNotIn('Failure snapshot unavailable', self.log.getvalue())
+
+    def assert_child_failure(self):
+        with self.assertRaises(release.LoggedFailure) as got:
+            self.run_stage(self.EXIT)
+        self.assertEqual(got.exception.exit_code, self.EXIT)
+        record = json.loads(self.metadata.read_bytes())
+        self.assertEqual((record['result'], record['exit_code']), ('FAIL', self.EXIT))
+        self.assert_unchanged(self.raw / (self.STAGE + '.stdout'), b'fixture stdout\n')
+        self.assert_unchanged(self.raw / (self.STAGE + '.stderr'), b'fixture stderr\n')
+
+    def assert_policy_failure(self):
+        result = self.run_stage()
+        with self.assertRaisesRegex(RuntimeError, '^' + self.POLICY_ERROR) as got:
+            self.check_stage(result)
+        record = json.loads(self.metadata.read_bytes())
+        self.assertEqual((record['result'], record['exit_code']), ('PASS', 0))
+        self.assertEqual(record['policy_result'], 'FAIL')
+        self.assertEqual(record['policy_error'], str(got.exception))
+        self.assertNotIn('behavior_policy', record)
+
+    def test_stage_default_rejects_checkout_parent_before_creation(self):
+        inside = self.checkout / 'build' / 'not-created'
+        with self.assertRaisesRegex(RuntimeError, 'qualification evidence must be outside a source checkout'):
+            self.run_stage(directory=inside)
+        self.assertFalse(inside.exists())
+        self.assertFalse(self.marker.exists())
+        self.assert_checkout_protected()
+
+    def test_build_opt_out_allows_checkout_output_but_not_reuse(self):
+        inside = self.checkout / 'build' / 'release'
+        result = self.run_stage(directory=inside, stage='release-build', outside_checkout=False)
+        build_record = inside / 'release-build.json'
+        old = build_record.read_bytes()
+        self.assertEqual(json.loads(old), result)
+        self.assertEqual(result['result'], 'PASS')
+        self.marker.unlink()
+        self.assert_initial_rejected(directory=inside, stage='release-build', outside_checkout=False)
+        self.assert_unchanged(build_record, old)
+
+    def test_stage_initial_rejects_symlink_to_checkout_file(self):
+        link = self.make_symlink(self.metadata, self.protected)
+        self.assert_initial_rejected()
+        self.assertEqual(os.readlink(self.metadata), link)
+
+    def test_stage_initial_rejects_dangling_symlink_into_checkout(self):
+        link = self.make_symlink(self.metadata, self.absent)
+        self.assert_initial_rejected()
+        self.assertEqual(os.readlink(self.metadata), link)
+
+    def test_stage_initial_rejects_hardlink_to_checkout_file(self):
+        self.make_hardlink(self.protected, self.metadata)
+        self.assert_initial_rejected()
+        self.assertTrue(self.metadata.samefile(self.protected))
+        self.assertEqual(self.metadata.lstat().st_nlink, 2)
+
+    def test_stage_initial_rejects_existing_foreign_regular_file(self):
+        self.metadata.write_bytes(self.FOREIGN)
+        self.assert_initial_rejected()
+        self.assert_unchanged(self.metadata, self.FOREIGN)
+
+    def test_stage_initial_writer_keeps_late_regular_file(self):
+        # The child simulates a late writer after preflight, without sleeps or races.
+        with self.assertRaisesRegex(RuntimeError, '^refusing existing stage evidence: '):
+            self.run_stage(competing_metadata=True)
+        self.assertTrue(self.marker.is_file())
+        self.assert_unchanged(self.metadata, self.FOREIGN)
+        self.assert_checkout_protected()
+
+    def test_stage_update_rejects_symlink_to_checkout_file(self):
+        result = self.run_policy_ready_stage()
+        original, original_bytes = self.move_owned_metadata()
+        link = self.make_symlink(self.metadata, self.protected)
+        self.assert_update_rejected(result)
+        self.assertEqual(os.readlink(self.metadata), link)
+        self.assert_unchanged(original, original_bytes)
+
+    def test_stage_update_rejects_dangling_symlink_into_checkout(self):
+        result = self.run_policy_ready_stage()
+        original, original_bytes = self.move_owned_metadata()
+        link = self.make_symlink(self.metadata, self.absent)
+        self.assert_update_rejected(result)
+        self.assertEqual(os.readlink(self.metadata), link)
+        self.assert_unchanged(original, original_bytes)
+
+    def test_stage_update_rejects_owned_file_after_hardlink_added(self):
+        result = self.run_policy_ready_stage()
+        old = self.metadata.read_bytes()
+        link = self.checkout / 'linked-stage.json'
+        self.make_hardlink(self.metadata, link)
+        self.assert_update_rejected(result)
+        self.assertTrue(self.metadata.samefile(link))
+        self.assertEqual(self.metadata.lstat().st_nlink, 2)
+        self.assert_unchanged(link, old)
+        self.assert_unchanged(self.metadata, old)
+
+    def test_stage_update_rejects_foreign_regular_even_with_identical_bytes(self):
+        result = self.run_policy_ready_stage()
+        original, original_bytes = self.move_owned_metadata()
+        self.metadata.write_bytes(original_bytes)
+        self.assertFalse(self.metadata.samefile(original))
+        self.assertEqual(self.metadata.lstat().st_nlink, 1)
+        self.assert_update_rejected(result)
+        self.assert_unchanged(self.metadata, original_bytes)
+        self.assert_unchanged(original, original_bytes)
+
+    def test_stage_update_does_not_recreate_missing_metadata(self):
+        result = self.run_policy_ready_stage()
+        original, original_bytes = self.move_owned_metadata()
+        self.assert_update_rejected(result)
+        with self.assertRaises(FileNotFoundError):
+            self.metadata.lstat()
+        self.assert_unchanged(original, original_bytes)
+
+    def test_stage_update_rejects_detached_copy_of_owned_result(self):
+        result = self.run_policy_ready_stage()
+        old = self.metadata.read_bytes()
+        detached = json.loads(json.dumps(result))
+        self.assert_update_rejected(detached)
+        self.assert_unchanged(self.metadata, old)
+
+    def test_stage_same_run_metadata_is_json_serializable_and_atomically_updated(self):
+        result = self.run_policy_ready_stage()
+        self.assertIsInstance(result, dict)
+        self.assertIsNot(type(result), dict)
+        initial = json.loads(self.metadata.read_bytes())
+        self.assertEqual(initial, json.loads(json.dumps(result)))
+        self.assertEqual((initial['result'], initial['exit_code']), ('PASS', 0))
+        self.assertNotIn('behavior_policy', initial)
+        original = self.metadata.lstat()
+        self.assertTrue(stat.S_ISREG(original.st_mode))
+        self.assertEqual(original.st_nlink, 1)
+        before = sorted(self.raw.iterdir())
+
+        self.check_stage(result)
+
+        updated = self.metadata.lstat()
+        self.assertTrue(stat.S_ISREG(updated.st_mode))
+        self.assertEqual(updated.st_nlink, 1)
+        self.assertNotEqual((updated.st_dev, updated.st_ino), (original.st_dev, original.st_ino))
+        record = json.loads(self.metadata.read_bytes())
+        self.assertEqual(record, json.loads(json.dumps(result)))
+        self.assertEqual(record['behavior_policy']['result'], 'PASS')
+        self.assertEqual(sorted(self.raw.iterdir()), before)
+        self.assert_checkout_protected()
+
+    def test_smoke_keeps_existing_checkout_local_evidence_layout(self):
+        policy = release.qualification_policy
+        binary = self.checkout / 'dummy-core.exe'
+        binary.touch()
+        directory = self.checkout / 'build/local-smoke-evidence'
+        with self.events.open('w', encoding='utf-8') as stream:
+            for case in policy.RUNTIME_CASES:
+                package, _, name = case.partition('/Test')
+                stream.write(json.dumps(dict(Action='pass', Package=policy.PREFIX + package, Test='Test' + name)) + '\n')
+        runner = release.run_logged
+
+        def fixture_command(_args, _env, path, stage, **options):
+            self.assertEqual(stage, 'product-smoke')
+            return self.run_stage(directory=path, stage=stage, runner=runner, **options)
+
+        with patch.object(release, 'native_target', return_value=self.TARGET), \
+                patch.object(release, 'run_logged', side_effect=fixture_command):
+            release.smoke(self.checkout / 'build', self.TARGET, binary, directory)
+        record = json.loads((directory / 'product-smoke.json').read_bytes())
+        self.assertEqual((record['result'], record['exit_code']), ('PASS', 0))
+        self.assertEqual(set(record['tests']), {policy.PREFIX + case for case in policy.RUNTIME_CASES})
+        self.assertFalse(any(directory.glob('.stage-*.tmp')))
+        self.assert_checkout_protected()
+
+    def test_child_failure_creates_new_snapshot_and_keeps_original_exit(self):
+        self.assert_child_failure()
+        self.assert_snapshot_saved()
+        self.assert_checkout_protected()
+
+    def test_child_failure_rejects_hardlinked_snapshot_and_keeps_original_exit(self):
+        self.make_hardlink(self.protected, self.sidecar)
+        self.assert_child_failure()
+        self.assertIn('Failure snapshot unavailable', self.log.getvalue())
+        self.assertTrue(self.sidecar.samefile(self.protected))
+        self.assertEqual(self.sidecar.lstat().st_nlink, 2)
+        self.assert_checkout_protected()
+
+    def test_policy_failure_creates_new_snapshot_and_keeps_original_error(self):
+        self.assert_policy_failure()
+        self.assert_snapshot_saved()
+        self.assert_checkout_protected()
+
+    def test_policy_failure_rejects_symlink_snapshot_and_keeps_original_error(self):
+        link = self.make_symlink(self.sidecar, self.protected)
+        self.assert_policy_failure()
+        self.assertIn('Failure snapshot unavailable', self.log.getvalue())
+        self.assertEqual(os.readlink(self.sidecar), link)
+        self.assert_checkout_protected()
+
+    def test_policy_failure_rejects_existing_regular_snapshot_and_keeps_original_error(self):
+        self.sidecar.write_bytes(self.FOREIGN)
+        self.assert_policy_failure()
+        self.assertIn('Failure snapshot unavailable', self.log.getvalue())
+        self.assert_unchanged(self.sidecar, self.FOREIGN)
+        self.assert_checkout_protected()
+
+    def test_failed_atomic_replace_preserves_process_record_and_cleans_temp(self):
+        result = self.run_policy_ready_stage()
+        old = self.metadata.read_bytes()
+        before = sorted(self.raw.iterdir())
+
+        def fail_replace(source, destination):
+            source, destination = Path(source), Path(destination)
+            self.assertEqual(destination, self.metadata)
+            self.assertEqual(source.parent, self.raw)
+            self.assertNotEqual(source, destination)
+            self.assertEqual(json.loads(source.read_bytes())['behavior_policy']['result'], 'PASS')
+            self.assert_unchanged(self.metadata, old)
+            raise OSError(errno.EACCES, 'synthetic os.replace failure')
+
+        with patch.object(release.os, 'replace', side_effect=fail_replace) as replace:
+            with self.assertRaisesRegex(RuntimeError, 'stage metadata'):
+                self.check_stage(result)
+        replace.assert_called_once()
+        self.assert_unchanged(self.metadata, old)
+        self.assertEqual(sorted(self.raw.iterdir()), before)
+        record = json.loads(self.metadata.read_bytes())
+        self.assertEqual((record['result'], record['exit_code']), ('PASS', 0))
+        self.assertNotIn('behavior_policy', record)
+        self.assertNotEqual(record.get('policy_result'), 'PASS')
+        self.assertNotIn('all_native_gates_passed', record)
+        self.assert_checkout_protected()
 
 
 if __name__=='__main__':

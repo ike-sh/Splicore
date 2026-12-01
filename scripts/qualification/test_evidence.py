@@ -226,8 +226,12 @@ class EvidenceTests(unittest.TestCase):
             status = json.loads((path / 'full-test.json').read_bytes())
             self.assertEqual(status['result'], 'TIMEOUT')
             self.assertIsInstance(status['exit_code'], int)
-            with self.assertRaises(FileExistsError):
+            raw_status = (path / 'full-test.json').read_bytes()
+            raw_output = (path / 'full-test.stdout').read_bytes()
+            with self.assertRaisesRegex(RuntimeError, 'refusing existing stage evidence: full-test.json'):
                 release.run_logged(command, os.environ.copy(), path, 'full-test', timeout=1)
+            self.assertEqual((path / 'full-test.json').read_bytes(), raw_status)
+            self.assertEqual((path / 'full-test.stdout').read_bytes(), raw_output)
 
     def test_export_bounds_log_and_drops_non_fixture_files(self):
         with tempfile.TemporaryDirectory() as temp:

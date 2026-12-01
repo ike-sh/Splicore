@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -167,7 +168,7 @@ def build(out, target, evidence_dir=None):
         if evidence_dir is None:
             subprocess.run(args, cwd=ROOT, env=env, check=True)
         else:
-            run_logged(args, env, evidence_dir, stage, timeout=None)
+            run_logged(args, env, evidence_dir, stage, timeout=None, outside_checkout=False)
 
     build_command(["go", "build", "-mod=readonly", "-trimpath", "-tags=" + TAGS,
                    "-ldflags=" + flags(meta), "-o", str(binary), "./cmd/splicore"], "release-build")
@@ -193,15 +194,111 @@ class LoggedFailure(RuntimeError):
                           else 128 - code if code < 0 else code)
 
 
-def run_logged(args, env, directory, name, timeout=2100):
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+def create_stage_file(path, data):
+    """Create one new stage evidence leaf, never open an existing entry for writing."""
+    created = False
     try:
-        execution = evidence.test_context(env)
+        with path.open('xb') as stream:
+            created = True
+            stream.write(data)
+    except FileExistsError as error:
+        raise RuntimeError(f'refusing existing stage evidence: {path.name}') from error
+    except OSError as error:
+        if created:
+            path.unlink(missing_ok=True)
+        raise RuntimeError(f'could not create stage evidence: {path.name}') from error
+
+
+def stage_entry(path, *, directory=False):
+    info = path.lstat()
+    check_type = stat.S_ISDIR if directory else stat.S_ISREG
+    require(check_type(info.st_mode) and info.st_ino != 0 and
+            not (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) and
+            (directory or info.st_nlink == 1), f'unsafe stage evidence entry: {path.name}')
+    key = (info.st_dev, info.st_ino)
+    return key if directory else key + (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class StageResult(dict):
+    """In-memory ownership of the metadata leaf; JSON gets only the original fields.
+
+    The evidence directory and its ancestors must be controlled by the runner.
+    Rechecks detect unexpected state, not arbitrary concurrent parent replacement.
+    Exclusive creation and replacement do not follow a destination leaf alias.
+    """
+    def __init__(self, directory, name, outside_checkout, **fields):
+        super().__init__(fields)
+        self.directory = qualification_evidence_path(directory) if outside_checkout else directory.resolve()
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._directory_key = stage_entry(self.directory, directory=True)
+        self._outside_checkout = outside_checkout
+        self.path = self.directory / (name + '.json')
+        self.failure_path = self.directory / (name + '.failure.json')
+        self._record_key = None
+        # Reject stale metadata before launching the child; the actual create
+        # below also uses O_EXCL, so a successful check is not write permission.
+        try:
+            self.path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise RuntimeError(f'refusing existing stage evidence: {self.path.name}')
+
+    def _check_directory(self):
+        require(self.directory.resolve(strict=True) == self.directory and
+                stage_entry(self.directory, directory=True) == self._directory_key,
+                'stage evidence directory changed')
+        if self._outside_checkout:
+            qualification_evidence_path(self.directory)
+
+    def _json_bytes(self):
+        # Keep the raw stage JSON's pre-existing text-mode newline convention.
+        return evidence.json_bytes(self).replace(b'\n', os.linesep.encode('ascii'))
+
+    def write_initial(self):
+        self._check_directory()
+        create_stage_file(self.path, self._json_bytes())
+        self._record_key = stage_entry(self.path)
+
+    def _check_record(self):
+        self._check_directory()
+        require(self._record_key is not None and stage_entry(self.path) == self._record_key,
+                'stage metadata no longer belongs to this run')
+
+    def write_update(self):
+        scratch = None
+        try:
+            self._check_record()
+            with tempfile.NamedTemporaryFile(mode='wb', dir=self.directory, prefix='.stage-', suffix='.tmp', delete=False) as stream:
+                scratch = Path(stream.name)
+                stream.write(self._json_bytes())
+            self._check_record()
+            # Replace the directory entry itself; never resolve/open the destination.
+            os.replace(scratch, self.path)
+            self._record_key = stage_entry(self.path)
+        except OSError as error:
+            raise RuntimeError(f'could not update stage metadata: {self.path.name}') from error
+        finally:
+            if scratch is not None:
+                scratch.unlink(missing_ok=True)
+
+    def capture_failure(self, env):
+        def write(path, value):
+            self._check_directory()
+            create_stage_file(path, evidence.json_bytes(value))
+        evidence.failure_snapshot(self.failure_path, env, writer=write)
+
+
+def run_logged(args, env, directory, name, timeout=2100, *, outside_checkout=True):
+    require(re.fullmatch(r'[a-z0-9_-]+', name) is not None, 'invalid evidence stage name')
+    status = StageResult(directory, name, outside_checkout, command=args, started_at=evidence.timestamp(),
+                         timeout_seconds=timeout, exit_code=None, result='FAIL')
+    try:
+        status['execution'] = evidence.test_context(env)
     except (OSError, ValueError):
-        execution = {"status": "UNAVAILABLE"}
+        status['execution'] = {'status': 'UNAVAILABLE'}
+    directory = status.directory
     stdout_path = directory / (name + ".stdout")
-    status = dict(command=args, started_at=evidence.timestamp(), timeout_seconds=timeout, execution=execution,
-                  exit_code=None, result="FAIL")
     with stdout_path.open("xb") as stdout, (directory / (name + ".stderr")).open("xb") as stderr:
         try:
             with subprocess.Popen(args, cwd=ROOT, env=env, stdout=stdout, stderr=stderr) as process:
@@ -239,10 +336,17 @@ def run_logged(args, env, directory, name, timeout=2100):
                 failing_packages.add(event['Package'])
     status.update(test_counts=dict(counts), tests=tests, failed_tests=sorted(failed_tests),
                   failing_packages=sorted(failing_packages))
-    save(directory / (name + ".json"), status)
+    try:
+        status.write_initial()
+    except (OSError, RuntimeError) as error:
+        if status['result'] == 'PASS':
+            raise
+        print(f'Stage metadata unavailable: {error}', file=sys.stderr, flush=True)
+        status.capture_failure(env)
+        raise LoggedFailure(name, status) from error
     print(name, json.dumps({k: status[k] for k in ("result", "exit_code", "test_counts")}), flush=True)
     if status['result'] != 'PASS':
-        evidence.failure_snapshot(directory / (name + '.failure.json'), env)
+        status.capture_failure(env)
         raise LoggedFailure(name, status)
     return status
 
@@ -253,7 +357,18 @@ def require_runtime_tests(result):
     require(not missing, 'Missing/failed/skipped required behaviors: ' + ', '.join(missing))
 
 
+def record_policy_failure(result, env):
+    result.capture_failure(env)
+    try:
+        result.write_update()
+    except (OSError, RuntimeError) as error:
+        # A secondary evidence-write failure must not replace the policy error.
+        print(f'Stage metadata unavailable: {error}', file=sys.stderr, flush=True)
+
+
 def check_behavior(result, directory, stage, target, profile, process_leaves=False):
+    require(isinstance(result, StageResult) and result.path == directory.resolve() / (stage + '.json'),
+            'stage metadata does not belong to this run')
     try:
         result["behavior_policy"] = qualification_policy.validate(ROOT, result, target, profile, directory / (stage + '.stdout'))
         if process_leaves:
@@ -262,10 +377,10 @@ def check_behavior(result, directory, stage, target, profile, process_leaves=Fal
         result['policy_result'] = 'FAIL'
         result['policy_error'] = str(error)
         result['policy_failed_tests'] = str(error).partition(': ')[2].split(', ')
-        evidence.failure_snapshot(directory / (stage + '.failure.json'), goenv(target))
+        record_policy_failure(result, goenv(target))
         raise
-    finally:
-        save(directory / (stage + '.json'), result)
+    else:
+        result.write_update()
 
 
 def qualify_snell(binary, meta, target, env, directory):
@@ -397,16 +512,16 @@ def smoke(out, target, binary, directory):
         stage = 'product-smoke'
         test_pattern = '^(' + '|'.join(qualification_policy.RUNTIME_TESTS) + ')$'
         result = run_logged(['go', 'test', '-count=1', '-v', '-json', '-timeout=90s', '-tags', TAGS,
-                             '-run', test_pattern, './cmd/splicore'], env, directory, stage)
+                             '-run', test_pattern, './cmd/splicore'], env, directory, stage, outside_checkout=False)
         try:
             require_runtime_tests(result)
         except RuntimeError as error:
             result['policy_result'] = 'FAIL'
             result['policy_failed_tests'] = str(error).partition(': ')[2].split(', ')
-            evidence.failure_snapshot(directory / (stage + '.failure.json'), env)
+            record_policy_failure(result, env)
             raise
-        finally:
-            save(directory / (stage + '.json'), result)
+        else:
+            result.write_update()
 
 
 def archive_name(version, target):

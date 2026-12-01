@@ -195,10 +195,10 @@ def local_sockets():
     return rows[:64]
 
 
-def failure_snapshot(path, env):
+def failure_snapshot(path, env, *, writer):
     try:
-        save(path, {'recorded_at': timestamp(), 'resources': resources(), 'network': namespace(env),
-                    'local_sockets': local_sockets()})
+        writer(path, {'recorded_at': timestamp(), 'resources': resources(), 'network': namespace(env),
+                      'local_sockets': local_sockets()})
     except Exception:
         # This snapshot is advisory and must preserve the command's exit status.
         print('Failure snapshot unavailable', flush=True)
