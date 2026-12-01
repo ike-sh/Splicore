@@ -86,5 +86,8 @@ Generator output contains private key material; store it privately. Sudoku is
 obfuscation, not encryption. Android/v2rayNG real-device traffic is NOT EXECUTED.
 Phase37 and unadmitted SQLite WAL candidates remain excluded.
 
-See the [v0.6.7 release and qualification limits](https://github.com/ike-sh/Splicore/releases/tag/v0.6.7)
-and the [tagged documentation](https://github.com/ike-sh/Splicore/tree/v0.6.7/docs).
+Use `splicore version --json` (`splicore.exe version --json` on Windows) to
+identify this archive. For public release notes and qualification limits, select
+the matching version in [GitHub Releases](https://github.com/ike-sh/Splicore/releases).
+For an unpublished candidate, use the source notes and qualification evidence
+for the commit in its manifest. The v0.6.7 links above are baseline references.
