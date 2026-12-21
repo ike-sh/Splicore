@@ -3,20 +3,23 @@
 ## v0.6.8
 
 - Qualify base Snell v4/v5/v6 TCP and UDP-over-TCP with pinned Mihomo and
-  sing-box peers on Linux and Windows amd64. External node export maps servers
-  v4/v5/v6 to client wire versions 4/4/6; native v5 QUIC remains a separate scope.
+  sing-box peers on Linux amd64 only. Windows maintenance is paused and ARM64
+  remains frozen. External node export maps servers v4/v5/v6 to client wire
+  versions 4/4/6. Native v5 QUIC retains its separate scope.
 - Support rotation and current-generation payload/session statistics for a
   managed Snell inbound's single enabled PSK binding. Do not reopen the old
   listener when the storage commit cannot be verified.
-- Strengthen independent-peer fixture cleanup and rebind checks, use a canonical
-  Windows runtime TEMP in qualification, and add bounded Phase20 sampling and
-  restart diagnostics without changing the original test requirements.
-- Keep default qualification evidence outside the checkout; prevent stage
-  metadata creation or updates from writing through pre-existing file aliases.
+- Strengthen independent-peer fixture cleanup and rebind checks, and add bounded
+  Phase20 sampling and restart diagnostics without changing the test requirements.
+- Store local qualification evidence under the checkout's Git-ignored
+  `.local/evidence/` by default. Prevent stage metadata creation or updates
+  from writing through pre-existing file aliases.
+- Preserve the original GitHub Actions log bytes when verifying upload and
+  test receipts, including logs with terminal control sequences.
 - Retain Config Schema 1, SQLite Schema 8, Protocol ABI 1, API v1 and the existing
-  CLI and wire formats. NoBrand-OneClick v4.3.0 remains pinned to v0.6.7; its
-  v0.6.8 install and upgrade are not qualified. Historical investigations are
-  unchanged.
+  CLI and wire formats. NoBrand-OneClick v4.3.0 and v4.4.1 pin v0.6.7.
+  Installation and upgrade through NoBrand remain unqualified for v0.6.8.
+  Historical investigations are unchanged.
 
 [Release notes, compatibility and known limits](docs/releases/v0.6.8.md)
 

@@ -84,8 +84,9 @@ def original_pr_fixture():
 class LiveGate(unittest.TestCase):
     def setUp(self):
         # Even a broken early-return/rejection test must never invoke a real gh executable.
-        p = patch.object(subprocess,'check_output',side_effect=AssertionError('unexpected subprocess in offline test'))
-        p.start(); self.addCleanup(p.stop)
+        for name in ('check_output', 'Popen'):
+            p = patch.object(subprocess, name, side_effect=AssertionError('unexpected subprocess in offline test'))
+            p.start(); self.addCleanup(p.stop)
 
     def test_read_transport_can_only_get_fixed_canonical_repo(self):
         with patch.object(r.shutil,'which',return_value='gh'), patch.object(subprocess,'check_output',return_value=b'{}') as call:
@@ -93,6 +94,64 @@ class LiveGate(unittest.TestCase):
             call.assert_called_once_with(['gh','api','--hostname','github.com','--method','GET','repos/ike-sh/Splicore/actions/runs/12'],timeout=240)
             for path in ('--method=PATCH', 'https://bad/', 'releases/12'):
                 with self.assertRaises(RuntimeError): r.get(path)
+
+    def test_only_numeric_job_logs_allow_raw_bytes_on_a_private_pipe(self):
+        raw = b'\xef\xbb\xbf2026-12-01T15:29:42.4368776Z \x1b[36mRun tests\x1b[0m\r\n'
+        with patch.object(r.shutil, 'which', return_value='gh'), patch.object(subprocess, 'Popen') as popen:
+            proc = popen.return_value.__enter__.return_value
+            proc.stdout = io.BytesIO(raw)
+            proc.wait.return_value = 0
+            self.assertEqual(r.job_log({'id': 123}), raw)
+            popen.assert_called_once_with(
+                ['gh', 'api', '--hostname', 'github.com', '--method', 'GET',
+                 'repos/ike-sh/Splicore/actions/jobs/123/logs', '--allow-escape-sequences'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            for bad in (False, True, 0, -1, 1.0, '123', '1/logs?other=1'):
+                with self.subTest(job_id=bad), self.assertRaisesRegex(RuntimeError, 'invalid job log ID'):
+                    r.job_log({'id': bad})
+            with patch.object(subprocess, 'check_output', return_value=b'{}') as normal:
+                for path in ('git/ref/heads/main', 'actions/artifacts/123/zip', 'actions/jobs/123/logs?x=1',
+                             'actions/jobs/0/logs', 'actions/jobs/123/logs/extra'):
+                    r.get(path)
+                    self.assertNotIn('--allow-escape-sequences', normal.call_args.args[0])
+            popen.assert_called_once()
+
+    def test_log_read_is_bounded_and_rejects_failed_or_partial_output(self):
+        with patch.object(r, 'JOB_LOG_LIMIT', 8), patch.object(subprocess, 'Popen') as popen, \
+             patch.object(r.threading, 'Timer') as timer:
+            proc = popen.return_value.__enter__.return_value
+            proc.stdout = io.BytesIO(b'x' * 32)
+            proc.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, 'oversized'):
+                r.job_log({'id': 7})
+            self.assertEqual(proc.stdout.tell(), 9)
+            proc.kill.assert_called_once()
+            proc.wait.assert_not_called()
+            timer.assert_called_once_with(240, proc.kill)
+            timer.return_value.start.assert_called_once()
+            timer.return_value.cancel.assert_called_once()
+            timer.return_value.join.assert_called_once()
+            for data, code, message in ((b'', 0, 'missing'), (b'\x1b[0m', 1, 'request failed'),
+                                        (b'partial', -9, 'request failed')):
+                proc.stdout = io.BytesIO(data)
+                proc.wait.return_value = proc.poll.return_value = code
+                with self.subTest(code=code), self.assertRaisesRegex(RuntimeError, message):
+                    r.job_log({'id': 7})
+
+    def test_color_in_unrelated_output_does_not_change_upload_receipt_matching(self):
+        job = next(j for j in jobs(False) if j['name'] == 'assemble')
+        rec = dict(id=41, size=123, sha256='b'*64, job_id=job['id'])
+        header = START.encode() + b' \x1b[36mRun test\x1b[0m\r\n'
+        raw = header + upload_log('release-candidate', rec)
+        with patch.object(subprocess, 'Popen') as popen:
+            proc = popen.return_value.__enter__.return_value
+            proc.wait.return_value = 0
+            proc.stdout = io.BytesIO(raw)
+            r.verify_upload(job, 'release-candidate', rec)
+            # Stripping ANSI globally would turn this corrupted ID into a match.
+            proc.stdout = io.BytesIO(raw.replace(b'ID is 41', b'ID is 4\x1b[0m1'))
+            with self.assertRaisesRegex(RuntimeError, 'upload log differs'):
+                r.verify_upload(job, 'release-candidate', rec)
 
     def test_exact_first_attempt_completed_official_tag_not_main_or_fork(self):
         values = [('run_attempt',2),('event','pull_request'),('head_branch','main'),('head_sha',PR_HEAD),('head_repository',dict(id=2,full_name=r.REPO)),
