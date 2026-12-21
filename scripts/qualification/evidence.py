@@ -15,6 +15,11 @@ import re
 import subprocess
 import sys
 
+if __package__:
+    from . import failure_details as lifecycle
+else:  # evidence.py CLI or qualification test discovery
+    import failure_details as lifecycle
+
 ROOT = Path(__file__).resolve().parents[2]
 MIB = 1024 * 1024
 ARTIFACT_LIMIT = 24 * MIB
@@ -206,6 +211,8 @@ def failure_snapshot(path, env, *, writer):
 
 def safe_output(line):
     """Keep known diagnostic fields. Unclassified text can contain fixture secrets."""
+    if not isinstance(line, str) or lifecycle.FAMILY in line:
+        return '[redacted]\n'
     line = line.strip()
     location = re.match(r'([\w.-]+\.go:\d+):\s*', line)
     prefix = location[0] if location else ''
@@ -357,7 +364,9 @@ def protocol_observation(event):
         return ''
     package, test = event.get('Package'), event.get('Test')
     output = event.get('Output')
-    if not isinstance(test, str) or not isinstance(output, str) or len(output.encode('utf-8')) > 512:
+    if (not isinstance(test, str) or not isinstance(output, str) or lifecycle.target(package, test)
+            or lifecycle.FAMILY in output
+            or len(output) > 512 or len(output.encode('utf-8', errors='surrogatepass')) > 512):
         return ''
     if SENSITIVE_OBSERVATION.search(output):
         return ''
@@ -409,10 +418,7 @@ def protocol_observations(path):
             if not raw.startswith(b'{') or not any(marker in raw for marker in
                     (b'snell_v5_', b'dns_fallback_', b'phase20_lifecycle')):
                 continue
-            try:
-                event = json.loads(raw)
-            except ValueError:
-                continue
+            event = lifecycle.obj(raw)
             if not (observation := protocol_observation(event)):
                 continue
             sample = phase20_goroutine_sample(observation.partition(': ')[2])
@@ -423,17 +429,31 @@ def protocol_observations(path):
                     continue
                 next_sample += 1
                 previous_end = end
-            lines.append((safe_event(raw, include_phase20=True) + '\n').encode('utf-8'))
+            lines.append((_project_event(event, include_phase20=True) + '\n').encode('utf-8'))
     return b''.join(lines)
 
 
 def safe_event(line, include_phase20=False):
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return safe_output(line)
+    return _project_event(lifecycle.obj(line), include_phase20)
+
+
+def _project_event(event, include_phase20=False):
     if not isinstance(event, dict) or event.get('Action') not in ACTIONS:
         return ''
+    action, package, test, output = (event.get(k) for k in ('Action', 'Package', 'Test', 'Output'))
+    if any(k in event and type(event[k]) is not str for k in ('Package', 'Test', 'Output')):
+        return ''
+    trusted = lifecycle.target(package, test)
+    # Never apply generic frame/filename/error regexes to this fixture. An old,
+    # unknown or misplaced marker does not authorize copying its identity either.
+    named = type(test) is str and (test == lifecycle.TEST or test.startswith(lifecycle.TEST + '/'))
+    if named or (type(output) is str and lifecycle.FAMILY in output):
+        result = {'Action': action}
+        if trusted and lifecycle.go_envelope(event, action):
+            result.update({k: event[k] for k in ('Package', 'Test', 'Time', 'Elapsed') if k in event})
+        if action == 'output':
+            result['Output'] = '[redacted]\n'
+        return json.dumps(result, separators=(',', ':'))
     result = {'Action': event['Action']}
     for field in ('Package', 'Test', 'ImportPath', 'FailedBuild', 'Time'):
         if isinstance(event.get(field), str) and re.fullmatch(STAMP if field == 'Time' else NAME, event[field]):
@@ -463,12 +483,17 @@ def projected_log(path):
         truncated = path.stat().st_size > 8 * MIB
         if truncated:
             stream.seek(-8 * MIB, os.SEEK_END)
-            stream.readline(16 * 1024)
+            # Never treat the middle of a private JSON record as a plain stack frame.
+            while (part := stream.readline(16 * 1024)) and not part.endswith(b'\n'):
+                pass
         lines = deque()
         size = 0
         for raw in stream:
-            text = raw.decode('utf-8', errors='replace')
-            safe = safe_event(text) if text.startswith('{') else safe_output(text)
+            try:
+                text = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                continue
+            safe = safe_event(text) if text.lstrip().startswith('{') else safe_output(text)
             if not safe:
                 continue
             data = (safe.rstrip('\n') + '\n').encode('utf-8')
@@ -483,8 +508,11 @@ def projected_log(path):
 
 def failure_events(path, status):
     """Preserve the failing Go tests' events even if the general log loses its head."""
-    tests = set(status.get('failed_tests', ()))
-    packages = set(status.get('failing_packages', ()))
+    def identities(key):
+        values = status.get(key) if isinstance(status, dict) else None
+        return {v for v in values if type(v) is str} if isinstance(values, list) else set()
+
+    tests, packages = identities('failed_tests'), identities('failing_packages')
     selected = bytearray()
     consumed = 0
     truncated = b'{"Evidence":"failure event scan reached its limit"}\n'
@@ -495,17 +523,18 @@ def failure_events(path, status):
                 return bytes(selected) + truncated
             if not raw.startswith(b'{'):
                 continue
-            try:
-                event = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
+            event = lifecycle.obj(raw)
+            if event is None:
                 continue
             package, test = event.get('Package', ''), event.get('Test', '')
+            if not isinstance(package, str) or not isinstance(test, str):
+                continue
             if (event.get('Action') not in ('fail', 'build-fail')
                     and f'{package}/{test}' not in tests and (test or package not in packages)):
                 continue
-            data = (safe_event(raw.decode('utf-8', errors='replace')) + '\n').encode('utf-8')
+            if not (safe := _project_event(event)):
+                continue
+            data = (safe + '\n').encode('utf-8')
             if len(selected) + len(data) + len(truncated) > FILE_LIMIT:
                 return bytes(selected) + truncated
             selected.extend(data)
@@ -796,8 +825,13 @@ def export(private, public, target, label, kind):
         if status['result'] == 'PASS' and status.get('policy_result') != 'FAIL':
             continue
         path = private / 'raw' / (name + '.stdout')
-        if path.is_file() and plain_file(path) and (events := failure_events(path, status)):
-            add('commands/' + name + '.failures.jsonl', events)
+        if path.is_file() and plain_file(path):
+            if name in lifecycle.STAGES and name in indexes:
+                details = lifecycle.failure_details(path, dict(status, tests=indexes[name]['results']))
+                if details:
+                    add(f'commands/{name}.failure-details.jsonl', details)
+            if events := failure_events(path, status):
+                add('commands/' + name + '.failures.jsonl', events)
     for name, index in indexes.items():
         add(f'commands/{name}.test-identities.json', json_bytes(index))
         path = private / 'raw' / (name + '.stdout')

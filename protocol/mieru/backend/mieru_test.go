@@ -25,6 +25,19 @@ import (
 
 func mieruClient(t *testing.T, in ports.RuntimeIntent, index int) client.Client {
 	t.Helper()
+	return observedMieruClient(t, in, index, nil, 0)
+}
+
+func observedMieruClient(t *testing.T, in ports.RuntimeIntent, index int, d *mieruLifecycleTrace, clientIndex int) client.Client {
+	t.Helper()
+	fail := func(op string, err error) {
+		t.Helper()
+		if d != nil {
+			d.result("clients", op, err).Index = &clientIndex
+			t.Fatal("Mieru client setup failed:", op)
+		}
+		t.Fatal(err)
+	}
 	c := client.NewClient()
 	p := in.Credentials[index].Payload.(access.UsernamePasswordPayload)
 	ep := in.Inbound.Listeners[0].Endpoint
@@ -35,17 +48,22 @@ func mieruClient(t *testing.T, in ports.RuntimeIntent, index int) client.Client 
 	profile := &pb.ClientProfile{ProfileName: proto.String("synthetic"), User: &pb.User{Name: proto.String(p.Username.Reveal()), Password: proto.String(p.Password.Reveal())}, Servers: []*pb.ServerEndpoint{{IpAddress: proto.String(ep.Host), PortBindings: []*pb.PortBinding{{Port: proto.Int32(int32(ep.Port)), Protocol: transport.Enum()}}}}}
 	factory := &mieruClientSockets{}
 	if e := c.Store(&client.ClientConfig{Profile: profile, Dialer: factory, PacketDialer: factory}); e != nil {
-		t.Fatal(e)
+		fail("store", e)
 	}
 	if e := c.Start(); e != nil {
-		t.Fatal(e)
+		fail("start", e)
 	}
 	t.Cleanup(func() {
 		// Own the oracle's raw sockets as well. Official packet Close only sets
 		// a deadline, which an in-flight Read can replace before noticing Done.
 		factory.close()
-		if e := c.Stop(); e != nil {
-			t.Error(e)
+		err := c.Stop()
+		if d != nil {
+			d.result("cleanup_client", "stop", err).Index = &clientIndex
+			d.flush(t, "cleanup_return")
+		}
+		if err != nil {
+			t.Error(mieruPrivate(err.Error()))
 		}
 	})
 	return c
@@ -91,11 +109,11 @@ func (f *mieruClientSockets) close() {
 	}
 }
 
-func mieruUDPFixture(t *testing.T) net.PacketConn {
+func mieruUDPFixture(t *testing.T) (net.PacketConn, error) {
 	t.Helper()
 	c, e := net.ListenPacket("udp", "127.0.0.1:0")
 	if e != nil {
-		t.Fatal(e)
+		return nil, e
 	}
 	done := make(chan struct{})
 	go func() {
@@ -110,14 +128,19 @@ func mieruUDPFixture(t *testing.T) net.PacketConn {
 		}
 	}()
 	t.Cleanup(func() { c.Close(); <-done })
-	return c
+	return c, nil
 }
-func mieruTransfer(c client.Client, dest net.Addr, size int) error {
+func mieruTransfer(c client.Client, dest net.Addr, size int) (r mieruTransferResult) {
+	start := time.Now()
+	defer func() {
+		r.elapsed = time.Since(start) // Includes the original deferred session Close.
+		r.network = mieruEnum(dest.Network(), "tcp", "udp")
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, e := c.DialContext(ctx, dest)
 	if e != nil {
-		return e
+		return mieruIOFailure("dial", "dial_context", e)
 	}
 	conn = newMieruReadConn(conn)
 	defer conn.Close()
@@ -126,55 +149,96 @@ func mieruTransfer(c client.Client, dest net.Addr, size int) error {
 	if dest.Network() == "udp" {
 		packet := ac.NewUDPAssociateWrapper(ac.NewPacketOverStreamTunnel(conn))
 		if _, e = packet.WriteTo(payload, dest); e != nil {
-			return e
+			return mieruIOFailure("write", "write_to", e)
 		}
 		received := make([]byte, size)
 		n, _, e := packet.ReadFrom(received)
 		if e != nil {
-			return e
+			return mieruIOFailure("read", "read_from", e)
 		}
 		if !bytes.Equal(payload, received[:n]) {
-			return io.ErrUnexpectedEOF
+			return mieruIOFailure("payload", "payload", io.ErrUnexpectedEOF)
 		}
-		return nil
+		return mieruTransferResult{op: "none", ioOp: "none"}
 	}
-	write := make(chan error, 1)
-	go func() { _, e := conn.Write(payload); write <- e }()
+	write := make(chan mieruTransferResult, 1)
+	go func() {
+		_, err := conn.Write(payload)
+		if err != nil {
+			write <- mieruIOFailure("write", "write", err)
+			return
+		}
+		write <- mieruTransferResult{}
+	}()
 	received := make([]byte, size)
 	_, e = io.ReadFull(conn, received)
-	we := <-write
 	if e != nil {
-		return e
+		r = mieruIOFailure("read", "read_full", e)
 	}
-	if we != nil {
-		return we
+	wr := <-write
+	// Preserve the original read-first precedence, not a root-cause assignment.
+	if r.err != nil {
+		return r
+	}
+	if wr.err != nil {
+		return wr
 	}
 	if !bytes.Equal(payload, received) {
-		return io.ErrUnexpectedEOF
+		return mieruIOFailure("payload", "payload", io.ErrUnexpectedEOF)
 	}
-	return nil
+	return mieruTransferResult{op: "none", ioOp: "none"}
 }
 func startMieru(t *testing.T, in ports.RuntimeIntent) *mieruHandle {
 	t.Helper()
+	return startObservedMieru(t, in, nil, "")
+}
+
+func startObservedMieru(t *testing.T, in ports.RuntimeIntent, d *mieruLifecycleTrace, side string) *mieruHandle {
+	t.Helper()
+	fail := func(err error) {
+		t.Helper()
+		at := time.Now()
+		if d != nil {
+			d.record("start_"+side, "none", mieruErrorClass(err)).failedAt(at, err)
+		}
+		t.Fatal(err)
+	}
 	p, e := (MieruCompiler{}).Compile(underlay.WithFactory(context.Background(), underlay.New()), in)
 	if e != nil {
-		t.Fatal(e)
+		fail(e)
 	}
 	h := p.(*mieruHandle)
+	if d != nil {
+		if side == "a" {
+			d.a = h
+		} else {
+			d.b = h
+		}
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if e := h.Close(ctx); e != nil {
-			t.Error(e)
+		var err error
+		if d == nil {
+			err = h.Close(ctx)
+		} else {
+			err = d.close(ctx, "cleanup_"+side, h)
+			d.flush(t, "cleanup_return")
+		}
+		if err != nil {
+			t.Error(err)
 		}
 	})
 	if e = h.Start(context.Background()); e != nil {
-		t.Fatal(e)
+		fail(e)
 	}
 	if e = h.Health(context.Background()); e != nil {
-		t.Fatal(e)
+		fail(e)
 	}
 	h.Activate()
+	if d != nil {
+		d.record("start_"+side, "none", "none")
+	}
 	return h
 }
 func TestMieruNativeMultiInboundLifecycle10x(t *testing.T) {
@@ -183,59 +247,85 @@ func TestMieruNativeMultiInboundLifecycle10x(t *testing.T) {
 		t.Run(fmt.Sprint(cycle), func(t *testing.T) {
 			for _, transport := range []string{"tcp", "udp"} {
 				t.Run(transport, func(t *testing.T) {
-					echo := mieruTCPFixture(t)
-					udp := mieruUDPFixture(t)
-					a, b := mieruIntent(t, transport), mieruIntent(t, transport)
-					ha, hb := startMieru(t, a), startMieru(t, b)
-					clients := []client.Client{mieruClient(t, a, 0), mieruClient(t, a, 1), mieruClient(t, b, 0), mieruClient(t, b, 1)}
-					errs := make(chan error, 16)
-					for n := 0; n < 16; n++ {
+					d := &mieruLifecycleTrace{cycle: cycle, transport: transport, pending: make([]mieruLifecycleRecord, 0, 32)}
+					defer d.flush(t, "body_end")
+					var echo net.Listener
+					var udp net.PacketConn
+					var a, b ports.RuntimeIntent
+					d.setup(t, func() error {
+						echo = mieruTCPFixture(t)
+						var err error
+						if udp, err = mieruUDPFixture(t); err != nil {
+							return err
+						}
+						a, b = mieruIntent(t, transport), mieruIntent(t, transport)
+						return nil
+					})
+					ha, hb := startObservedMieru(t, a, d, "a"), startObservedMieru(t, b, d, "b")
+					clients := []client.Client{
+						observedMieruClient(t, a, 0, d, 0), observedMieruClient(t, a, 1, d, 1),
+						observedMieruClient(t, b, 0, d, 2), observedMieruClient(t, b, 1, d, 3),
+					}
+					d.record("clients", "none", "none")
+					var flows [16]mieruTransferResult
+					finished := make(chan int, len(flows))
+					for n := range flows {
 						go func(n int) {
 							dst := echo.Addr()
 							if n%2 == 1 {
 								dst = udp.LocalAddr()
 							}
-							errs <- mieruTransfer(clients[n%4], dst, 1024)
+							flows[n] = mieruTransfer(clients[n%4], dst, 1024)
+							finished <- n
 						}(n)
 					}
-					for n := 0; n < 16; n++ {
-						if e := <-errs; e != nil {
-							t.Fatal(e)
-						}
+					for range len(flows) {
+						<-finished
 					}
-					if e := mieruTransfer(clients[0], echo.Addr(), 4<<20); e != nil {
-						t.Fatal(e)
+					failed := false
+					for i, r := range flows {
+						d.transfer("flow", r).Index = &i
+						failed = failed || r.err != nil
+					}
+					if failed {
+						t.Fatal("Mieru flow batch failed; see indexed observations")
+					}
+					large := mieruTransfer(clients[0], echo.Addr(), 4<<20)
+					d.transfer("large", large)
+					if large.err != nil {
+						t.Fatal("large transfer failed", large.err)
 					}
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					if e := ha.Close(ctx); e != nil {
-						t.Fatal(e)
+					if e := d.close(ctx, "close_a", ha); e != nil {
+						t.Fatal("closing A failed")
 					}
-					if e := mieruTransfer(clients[2], echo.Addr(), 1024); e != nil {
-						t.Fatal("closing A affected B", e)
+					survivor := mieruTransfer(clients[2], echo.Addr(), 1024)
+					d.transfer("survivor", survivor)
+					if survivor.err != nil {
+						t.Fatal("closing A affected B", survivor.err)
 					}
-					if e := hb.Close(ctx); e != nil {
-						t.Fatal(e)
+					if e := d.close(ctx, "close_b", hb); e != nil {
+						t.Fatal("closing B failed")
 					}
 					// Close joins all writers, giving a stable aggregate snapshot.
 					for _, pair := range []struct {
+						stage      string
 						h          *mieruHandle
 						in         ports.RuntimeIntent
 						aliceBytes int64
-					}{{ha, a, (4 << 20) + 4096}, {hb, b, 5120}} {
+					}{{"stats_a", ha, a, (4 << 20) + 4096}, {"stats_b", hb, b, 5120}} {
 						stats := pair.h.Stats()
 						alice := pair.h.BindingStats(pair.in.Bindings[0].ID)
 						bob := pair.h.BindingStats(pair.in.Bindings[1].ID)
-						if alice.Upload != pair.aliceBytes || alice.Download != pair.aliceBytes || bob.Upload != 4096 || bob.Download != 4096 || stats.Upload != alice.Upload+bob.Upload || stats.Download != alice.Download+bob.Download || stats.Active != 0 {
-							t.Fatal("payload attribution or double counting")
+						ok := alice.Upload == pair.aliceBytes && alice.Download == pair.aliceBytes && bob.Upload == 4096 && bob.Download == 4096 && stats.Upload == alice.Upload+bob.Upload && stats.Download == alice.Download+bob.Download && stats.Active == 0
+						if !ok {
+							t.Logf("mieru_lifecycle_private %s: expected per direction alice=%d bob=4096; alice=%+v bob=%+v total=%+v", pair.stage, pair.aliceBytes, alice, bob, stats)
 						}
+						d.assert(t, pair.stage, ok, "payload attribution or double counting")
 					}
-					if ha.Stats().Active != 0 {
-						t.Fatal("active sessions leaked")
-					}
-					if strings.Contains(fmt.Sprintf("%+v %#v", hb, hb), b.Credentials[0].Payload.(access.UsernamePasswordPayload).Password.Reveal()) {
-						t.Fatal("runtime support formatting secret leak")
-					}
+					d.assert(t, "active", ha.Stats().Active == 0, "active sessions leaked")
+					d.assert(t, "redaction", !strings.Contains(fmt.Sprintf("%+v %#v", hb, hb), b.Credentials[0].Payload.(access.UsernamePasswordPayload).Password.Reveal()), "runtime support formatting secret leak")
 				})
 			}
 		})
@@ -244,12 +334,7 @@ func TestMieruNativeMultiInboundLifecycle10x(t *testing.T) {
 	for runtime.NumGoroutine() > before && time.Now().Before(until) {
 		runtime.Gosched()
 	}
-	stack := make([]byte, 1<<20)
-	n := runtime.Stack(stack, true)
-	if strings.Contains(string(stack[:n]), "github.com/enfein/mieru/v3/pkg/protocol") {
-		t.Fatalf("Mieru goroutine leak\n%s", stack[:n])
-	}
-	t.Logf("goroutines baseline=%d final=%d", before, runtime.NumGoroutine())
+	mieruObserveSDK(t, before)
 }
 func TestMieruListenerConflictAndUnstartedClose(t *testing.T) {
 	in := mieruIntent(t, "tcp")
@@ -390,8 +475,8 @@ func TestMieruAdmissionOpensOnlyOnActivate(t *testing.T) {
 	h.Activate()
 	echo := mieruTCPFixture(t)
 	client := mieruClient(t, in, 0)
-	if err = mieruTransfer(client, echo.Addr(), 1024); err != nil {
-		t.Fatal("committed connection rejected", err)
+	if r := mieruTransfer(client, echo.Addr(), 1024); r.err != nil {
+		t.Fatal("committed connection rejected", r.err)
 	}
 }
 

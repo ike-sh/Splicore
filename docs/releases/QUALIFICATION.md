@@ -149,6 +149,26 @@ whose image version the operator controls. [GitHub-hosted runner images](https:/
   synthetic socket ports, phase and byte counts, echo counts, peer cleanup,
   DNS transaction metadata and OS error codes. The projection accepts fixed
   fields only from the corresponding Go test identities.
+- For `TestMieruNativeMultiInboundLifecycle10x`, inspect `commands/<stage>.failure-details.jsonl`
+  in a failing native Go stage. This projection binds diagnostic rows to the
+  failed Go test identity. Version 2 requires an attributable `run`…`fail`
+  span and the command's matching failed identity; a parent `fail` alone does
+  not identify an SDK leak. `complete: true` requires that identity's own
+  observed error, an ordered body (all 16 indexed outcomes if the batch ran),
+  and every registered client Stop and handle Close in reverse registration
+  order. `no_observed_failure`, `incomplete_trace` and `timing_unverified`
+  describe the diagnostic evidence, never a new qualification verdict.
+  Compare the failing operation and destination with Close entry/return UTC
+  milliseconds and monotonic elapsed/remaining microseconds. A/B share one
+  deadline; cleanup uses fresh deadlines. The failure snapshot is sampled at
+  body end or cleanup return, not at the failing syscall. Its A/B counts and
+  bytes are `-1` for an absent handle. A closed `done` proves the workers
+  joined. `sdk_stop` or `workers_wait` is a later observed joiner frame, not
+  the SDK Stop result; `unproven` is not proof of a stuck worker. The public
+  file contains no raw errors, addresses, credentials or goroutine stacks.
+  Missing rows and older markers do not establish that a phase passed.
+  Earlier runs without these records cannot be retroactively diagnosed from a
+  post-exit socket snapshot or a duration near the close deadline.
 - The public projection preserves structured Go events and known diagnostic
   fields from race reports and peer logs. Unclassified messages and stack
   arguments are redacted. A separate selection retains failed Go test events
