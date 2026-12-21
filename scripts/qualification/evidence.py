@@ -434,7 +434,7 @@ def protocol_observations(path):
             if scanned > 64 * MIB or len(lines) >= 256:
                 return b''.join(lines) + limit
             if not raw.startswith(b'{') or not any(marker in raw for marker in
-                    (b'snell_v5_', b'dns_fallback_', b'phase20_lifecycle')):
+                    (b'snell_v5_', b'dns_fallback_', b'hy2_udp_read ', b'phase20_lifecycle')):
                 continue
             event = lifecycle.obj(raw)
             if not (observation := protocol_observation(event)):

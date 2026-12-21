@@ -296,6 +296,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(json.loads(evidence.safe_event(json.dumps(event)))['Output'], line + '\n')
         unknown = line.replace('drops=42', 'drops=unknown')
         self.assertEqual(evidence.protocol_observation(dict(event, Output=unknown + '\n')), unknown)
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'full-test.stdout'
+            rows = [dict(event, Test=event['Test'] + '/other'), event, dict(event, Output=unknown + '\n'),
+                    dict(event, Output=line + ' token=' + MARKER + '\n')]
+            log.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            exported = evidence.protocol_observations(log).splitlines()
+            self.assertEqual([json.loads(row)['Output'] for row in exported], [line + '\n', unknown + '\n'])
         for bad in (dict(event, Package=PACKAGE), dict(event, Test=event['Test'] + '/other'),
                     dict(event, Action='fail'), dict(event, Output=line + ' token=' + MARKER + '\n'),
                     dict(event, Output=line + '\n' + MARKER + '\n'),
