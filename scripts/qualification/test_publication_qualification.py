@@ -17,7 +17,7 @@ GATES = q.parse((ROOT/'distribution/feature-gates.json').read_bytes())
 HOSTED = dict(hosted=True, policy=POLICY, gates=GATES)
 OPTIONAL = 'internal/splicore/engine/native/TestAnyTLSOfficialCompatibility'
 SYMLINK = 'internal/splicore/streamtransport/hysteria/' + P.SYMLINK_TEST
-LINUX, WINDOWS = q.TARGETS
+LINUX, WINDOWS = 'linux-amd64', 'windows-amd64'  # Historical receipt rejection cases remain.
 TAG = '-tags=' + q.release.TAGS
 GOVERSION = 'go' + re.search(r'^go (\S+)$', (ROOT/'go.mod').read_text(), re.M)[1]
 BUILD = dict(commit='a'*40, version='v0.6.8', build_time='2026-01-01T00:00:00Z', go_version=GOVERSION)
@@ -76,6 +76,15 @@ def receipt(stage, target, ids=None, policy=None, omitted=0):
 
 
 class CommandTests(unittest.TestCase):
+    def test_go_timestamp_fraction_and_zone_are_preserved_at_datetime_precision(self):
+        for fraction in ('1', '1234', '123456', '1234567', '123456789'):
+            with self.subTest(fraction=fraction):
+                expected = fraction[:6].ljust(6, '0')
+                self.assertEqual(q.timestamp('2026-11-04T12:00:00.' + fraction + 'Z'),
+                                 q.timestamp('2026-11-04T13:00:00.' + expected + '+01:00'))
+        with self.assertRaisesRegex(RuntimeError, 'missing timestamp zone'):
+            q.timestamp('2026-11-04T12:00:00.123456')
+
     def verify(self, files, stage='full-test', target=LINUX):
         return q.command(files, stage, target, dict(BUILD, target=target))
 

@@ -1,19 +1,22 @@
 # Installation
 
+Current maintenance and new releases target Linux amd64 only. macOS ARM64 is
+a development host; Windows/ARM64 sources and historical packages are retained.
+
 ## Build from source
 
-Go 1.26.3 or newer is required. From the source checkout:
+Go 1.26.3 or newer and Python 3.9+ are required. From the canonical source checkout
+on native Linux amd64:
 
 ```sh
 make build
-./build/linux-amd64/splicore version
+./.local/build/linux-amd64/splicore version
 ```
 
-For an amd64 development cross-build, set `GOARCH=amd64` and choose `GOOS=linux`
-or `GOOS=windows`. Use `CGO_ENABLED=0` and choose an output with `-o`. Windows
-uses `splicore.exe`. The optional
-[PowerShell build helper](../scripts/splicore-build.ps1) injects version and
-timestamp metadata and builds the same `with_quic,with_utls,with_gvisor` profile.
+On a macOS ARM64 development host, use `make build GOOS=linux GOARCH=amd64`.
+This produces Linux amd64 **BUILD ONLY** evidence, with CGO disabled; it is not
+native execution or release qualification. The retained Windows source/build
+helper belongs to historical investigation and does not resume Windows maintenance.
 
 ## Run the Linux Core
 
@@ -37,9 +40,11 @@ A missing or unsafe configured key is rejected. Never create a replacement key
 for an existing database; preserve the database and its matching original key. The bootstrap creates no sample users or proxy
 listeners. Manage resources through the [CLI](CLI.md) or [API](api/README.md).
 
-## Run the Windows foreground Core
+## Historical Windows foreground reference (maintenance paused)
 
-Use Go 1.26.3+ and PowerShell; WSL is not needed:
+The following retained instructions describe the historical PowerShell entry,
+including its original `build/` output. They are not current maintenance or
+release qualification instructions. No new Windows support is asserted:
 
 ```powershell
 ./scripts/splicore-build.ps1
@@ -69,7 +74,9 @@ The PowerShell builder accepts `-TargetOS`, `-TargetArch`, `-Action test|vet`,
 and `-Output`. Git supplies commit/dirty metadata; an environment without native
 Git must supply a verified `-Commit` and `-SourceDirty`. Existing outputs can be
 rebuilt only when their accompanying build SHA256 matches. Temporary/cache/output
-defaults stay under the checkout's ignored `build/` directory, not system TEMP.
+defaults of that frozen historical entry remain under `build/`. Current maintained
+Linux tooling instead uses `.local/build/` and `.local/tmp/`; see
+[local output policy](DEVELOPMENT.md#local-development-host).
 
 ## Native Linux packages
 
@@ -87,4 +94,5 @@ sudo sh scripts/install.sh --artifact /absolute/path/splicore-linux-amd64.tar.gz
 Omit `--start` to enable the unit without starting it. The long-running service
 uses the dedicated `splicore` account. The source checkout does not itself provide
 a ready-made binary package. [Operations](OPERATIONS.md) describes service assets
-and platform limits. Official release targets are Linux amd64 and Windows amd64.
+and platform limits. The sole current release target is Linux amd64. Windows maintenance is paused;
+retained Windows instructions describe historical builds.

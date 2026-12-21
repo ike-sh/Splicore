@@ -30,8 +30,8 @@ def main():
     if os.geteuid() != 0:
         # Pass only qualification inputs. No credential or global configuration is
         # needed for the namespace or its test-only peers.
-        names = {'PATH', 'GITHUB_ACTIONS', 'GITHUB_WORKSPACE', 'CI', 'GOCACHE', 'GOMODCACHE', 'GOPATH',
-                 'GOENV', 'GOTOOLCHAIN', 'GOTELEMETRY', 'GOFLAGS', 'GOMAXPROCS', 'PYTHONDONTWRITEBYTECODE'}
+        names = {'PATH', 'GITHUB_ACTIONS', 'GITHUB_WORKSPACE', 'RUNNER_TEMP', 'CI', 'GOCACHE', 'GOMODCACHE', 'GOPATH',
+                 'TMPDIR', 'GOTMPDIR', 'TMP', 'TEMP', 'GIT_OPTIONAL_LOCKS', 'GOENV', 'GOTOOLCHAIN', 'GOTELEMETRY', 'GOFLAGS', 'GOMAXPROCS', 'PYTHONDONTWRITEBYTECODE'}
         env = {k: v for k, v in os.environ.items() if k in names or k.startswith('SPLICORE_')}
         # sudo changes HOME. Keep the caller's populated module/cache paths so
         # the offline namespace does not try to populate /root/go instead.
@@ -47,7 +47,7 @@ def main():
         # checkout's generated build tree changes ownership; links are not followed.
         if os.environ.get('GITHUB_ACTIONS') and os.environ.get('SUDO_UID'):
             uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
-            for base, dirs, files in os.walk(ROOT / 'build', followlinks=False):
+            for base, dirs, files in os.walk(ROOT / '.local/build', followlinks=False):
                 for path in [Path(base), *[Path(base) / name for name in dirs + files]]:
                     if not path.is_symlink():
                         try:

@@ -3,7 +3,8 @@
 Splicore owns both sides of the native protocol. A managed listener has one
 active Binding and one PSK. Native Snell is part of the single CGO-free Core;
 Mihomo and sing-box are not bundled and are only run in interoperability tests.
-The supported platform scope for qualification is Linux and Windows amd64.
+Current formal qualification targets Linux amd64 only. Windows maintenance is
+paused; historical Windows observations retain their original scope.
 
 ## Create and export
 
@@ -76,7 +77,9 @@ outbound `5` is rejected. The native canonical schema preserves native version
 ## Evidence
 
 The [qualification policy](../releases/QUALIFICATION.md#release-qualification-and-ci-evidence)
-adds a required loopback process matrix on both native amd64 runners. The
+requires the complete loopback process matrix on native Linux amd64. Windows
+amd64 maintenance is paused; its earlier native runner results remain historical
+evidence with their original PASS/FAIL and limitations. The
 [peer lock](../../scripts/dev/snell-reference.json) pins tags, exact source
 commits, asset IDs, archive and executable digests. Mihomo implements its own
 `transport/snell`; sing-box 1.14.6 uses `sing-snell` at `6dfe590430a8`. The v6

@@ -75,9 +75,26 @@ def worktrees(text, root):
 
 def pending_prs(branch):
     gh = shutil.which('gh') or shutil.which('gh.exe')
-    require(gh, 'GitHub CLI (gh/gh.exe) is required to verify pending PRs')
-    prs = json.loads(run(gh, 'pr', 'list', '--repo', REPOSITORY, '--state', 'open',
-                        '--limit', '100', '--json', 'number,headRefName,baseRefName,title'))
+    try:
+        require(gh, 'GitHub CLI is unavailable')
+        prs = json.loads(run(gh, 'pr', 'list', '--repo', REPOSITORY, '--state', 'open',
+                            '--limit', '100', '--json', 'number,headRefName,baseRefName,title'))
+    except RuntimeError:
+        # Public repository reads need no publication credential. Keep the same
+        # complete PR check on development hosts without a GitHub login; TLS or
+        # API failures still stop preflight. Never use this transport for writes.
+        curl = shutil.which('curl')
+        require(curl, 'GitHub PR verification requires gh authentication or curl')
+        rows = json.loads(run(curl, '-q', '--fail', '--silent', '--show-error',
+                              '--proto', '=https', '--max-time', '35',
+                              f'https://api.github.com/repos/{REPOSITORY}/pulls?state=open&per_page=100'))
+        require(type(rows) is list and len(rows) < 100, 'Incomplete public PR inventory')
+        prs = []
+        for row in rows:
+            require(row['state'] == 'open' and row['base']['repo']['full_name'] == REPOSITORY,
+                    'Unexpected public PR identity')
+            prs.append(dict(number=row['number'], headRefName=row['head']['ref'],
+                            baseRefName=row['base']['ref'], title=row['title']))
     for pr in prs:
         require(not (pr['baseRefName'] == 'main' and pr['headRefName'] != branch),
                 'Another main integration PR is pending: #' + str(pr['number']))
@@ -127,7 +144,7 @@ def check_state(allow_dirty=False, verify_main=False):
 def check_blob(path, data):
     parts = path.casefold().split('/')
     name = parts[-1]
-    blocked = {'reports', 'recovery', 'cleanup-audit', 'build', 'builds', 'dist', 'bin',
+    blocked = {'.local', 'reports', 'recovery', 'cleanup-audit', 'build', 'builds', 'dist', 'bin',
                'logs', 'temporary', '.venv', '__pycache__'}
     require(not any(p in blocked for p in parts), 'Private/generated directory cannot be committed: ' + path)
     require(not re.search(r'\.(?:exe|dll|a|o|test|db|sqlite|sqlite3|log|zip|tar|gz|pprof|prof|pyc)$', name),

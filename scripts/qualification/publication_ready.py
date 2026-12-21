@@ -33,7 +33,6 @@ STEPS = {
     'prepare': ('Check exact source and version',),
     'build': ('Verify Git guards, feature inventory and qualification scripts', 'Build exact native release core and inspect format',
               'Fetch pinned independent protocol test peers', 'Native default/full builds, vet, tests and Linux Race', 'Package the qualified target'),
-    'windows-race': ('Fetch fixed test-only compiler and independent protocol peers', 'Native Windows amd64 Race, including process lifecycle and disk state'),
     'assemble': ('Verify native qualification and package the corresponding source', UPLOAD_ACTION),
     'environment-diff': ('Compare source-matched PR and current runner evidence',),
     'draft': ('Create the draft and verify all assets downloaded by ID',),
@@ -157,7 +156,7 @@ def reviewed_main(source, tag_run):
 
 def jobs_for(run, tag, active):
     rows = listing(f'actions/runs/{run["id"]}/attempts/1/jobs', 'jobs')
-    expected = {'prepare','windows-race','environment-diff','assemble','draft',READY,*BUILD.values(),*SMOKE.values()}
+    expected = {'prepare','environment-diff','assemble','draft',READY,*BUILD.values(),*SMOKE.values()}
     jobs = by_name(rows, expected, 'jobs')
     proof = {}
     for name,j in jobs.items():
@@ -172,7 +171,7 @@ def jobs_for(run, tag, active):
         if skipped:
             check(not j.get('steps'), 'skipped job executed steps')
         else:
-            label = LABELS['windows-amd64'] if 'windows' in name else LABELS['linux-amd64']
+            label = LABELS['linux-amd64']
             check(positive(j['runner_id']) and j['labels'] == [label] and timestamp(j['started_at']) <= timestamp(j['completed_at']), 'missing native job execution')
             needed = set(STEPS[base]); skip_step = None
             if base == 'download-test':
@@ -191,8 +190,7 @@ def jobs_for(run, tag, active):
 
 def owners(run_id, tag, active):
     suffix = f'-r{run_id}-a1'
-    result = {'release-candidate':'assemble','windows-race-transfer':'windows-race','native-windows-race'+suffix:'windows-race',
-              'environment-diff'+suffix:'environment-diff'}
+    result = {'release-candidate':'assemble', 'environment-diff'+suffix:'environment-diff'}
     for t in TARGETS:
         result['qualification-'+t+suffix] = result['release-transfer-'+t] = BUILD[t]
         result['product-smoke-'+t+suffix] = SMOKE[t]
@@ -424,26 +422,11 @@ def verify_run(run, version, source, tree, lock, reviewed, pr_head, notes_sha, *
         check(same(parse(smoke['smoke-subject.json']), subj), 'actual smoke subject mismatch')
         qualifications[target] = dict(stages=stages,python_suites=suites,snell=matrix,smoke=subj,smoke_command_sha256=sha(smoke['commands/product-smoke.json']),
                                       smoke_log_exit_sha256=smoke_exit,fingerprint_sha256=fingerprints[target])
-    race = download('native-windows-race'+suffix); fp, _ = manifest(race,run,source,'windows-amd64','windows-race','windows-race',ref,jobs['windows-race'])
-    row = command(race, 'race-test', 'windows-amd64')
-    race_build = command(race, 'release-build', 'windows-amd64', m['platforms'][1]['build'])
-    race_log = job_log(jobs['windows-race'])
-    for name,raw in [('release-build',race_build),('race-test',row)]:
-        exit_sha = stage_log_exit(jobs['windows-race'],STEPS['windows-race'][1],name,race_log,raw)
-        qualifications['windows-amd64']['stages']['race-control-build' if name == 'release-build' else name] = dict(
-            result='PASS',exit_code=0,command_sha256=sha(race['commands/'+name+'.json']),raw_log_exit_sha256=exit_sha)
-    transfer = download('windows-race-transfer')
-    check(set(transfer) == {'commands/race-test.json','fingerprint.json','SHA256_MANIFEST.json'} and all(race[n] == b for n,b in transfer.items()), 'Race transfer mismatch')
-    check(same(m['windows_race'], dict(result='PASS',source=source,run=fp['run'],command=row['command'],runner=fp['runner'],
-                                       toolchain=fp['reference']['windows_race_toolchain'])), 'candidate Windows Race mismatch')
-    limitations = parse(race['native-summary.json'])
-    check(limitations == dict(classification='QUALIFIED_WITH_LIMITATIONS',native_full_qualification='NOT EXECUTED', native_startup='PASS',native_traffic='PASS',
-                              power_loss='NOT EXECUTED', target='windows-amd64'), 'Windows qualification limits differ')
     env_data = download('environment-diff'+suffix)
     diff = environment(env_data,run,source,reviewed,pr_head,ref,proof,fingerprints)
     diff['pr_artifacts'] = verify_environment_baseline(parse(env_data['environment-diff.json']),run,source,reviewed,pr_head,current)
     result = dict(id=rid, attempt=1, workflow_id=WORKFLOW_ID, ref=ref, jobs=job_proof, artifacts=proof, qualification=qualifications,
-                  environment=diff, assets=assets, corresponding_source=m['corresponding_source'], windows_limits=limitations)
+                  environment=diff, assets=assets, corresponding_source=m['corresponding_source'], platform_policy=release.PLATFORM_POLICY)
     return result, draft, sealed, raw_hash, ready_receipt
 
 

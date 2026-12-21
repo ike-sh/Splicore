@@ -20,7 +20,10 @@ import tempfile
 import urllib.error
 import urllib.request
 
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from dev import local_paths
 REPO, REPO_ID, OWNER_ID = 'ike-sh/Splicore', 1405893338, 178590596
 WORKFLOW = '.github/workflows/publish-release.yml'
 TITLE = 'Publish reviewed draft'
@@ -30,9 +33,8 @@ DIGEST = r'[0-9a-f]{64}'
 VERSION = r'v0\.[1-9][0-9]{0,8}\.(?:0|[1-9][0-9]{0,8})'
 INPUTS = {'version', 'stage1_run_id', 'stage1_attempt', 'draft_id', 'ready_sha256',
           'evidence_pr', 'evidence_head', 'review_id', 'report_sha256', 'decision'}
-SLOTS = {'linux_native': 'qualification-linux-amd64', 'windows_native': 'qualification-windows-amd64',
-         'windows_race': 'native-windows-race', 'linux_smoke': 'product-smoke-linux-amd64',
-         'windows_smoke': 'product-smoke-windows-amd64', 'environment_diff': 'environment-diff'}
+SLOTS = {'linux_native': 'qualification-linux-amd64', 'linux_smoke': 'product-smoke-linux-amd64',
+         'environment_diff': 'environment-diff'}
 
 
 def check(ok, why):
@@ -413,7 +415,7 @@ def run(mode, d, api, load_ready, draft_module, recheck_live):
     if mode == 'plan':
         return 'Verified read-only publication plan'
     initial, snapshot = live_release(api, draft_module, d, ready, previous)
-    with tempfile.TemporaryDirectory(prefix='splicore-publish-') as directory:
+    with tempfile.TemporaryDirectory(prefix='splicore-publish-', dir=local_paths.temporary(HERE.parents[1])) as directory:
         actual_sums = draft_module.download_verified(REPO, snapshot, Path(directory) / 'assets', ready['sums_sha256'])
     check(actual_sums == ready['sums_sha256'], 'downloaded release checksum list changed')
     # After lengthy downloads: do not carry a past success flag, run actor, review, tag, latest or draft state forward.

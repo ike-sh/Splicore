@@ -1,34 +1,37 @@
 # Persistence and native platform qualification
 
-Official qualification uses Linux and Windows amd64 under the
-[AMD64_ONLY release contract](../../docs/releases/QUALIFICATION.md).
+Current releases use `LINUX_AMD64_ONLY`. Windows maintenance is paused; its
+entry points and past results are historical. Local private work belongs in
+Git-excluded `.local/`; macOS and emulated/cross-build results do not qualify Linux.
+Current official qualification uses native Linux amd64 under the
+[LINUX_AMD64_ONLY release contract](../../docs/releases/QUALIFICATION.md).
 The [roadmap](../../docs/ROADMAP.md) describes current development priorities.
 
 `TestPersistenceReliability` uses disposable real files, SQLite transactions
 and independent child processes. It extends rollback, concurrent access,
 schema migration, encrypted credential and lifecycle tests.
 
+For current native Linux amd64 diagnostics, use a fresh evidence directory and
+private disk-backed temporary files under the canonical checkout:
+
 ```sh
-# Use a private, disk-backed temporary filesystem and caches outside the checkout.
-SPLICORE_PERSISTENCE_EVIDENCE=/external/persistence \
+mkdir -p .local/tmp .local/evidence .local/build/cache .local/build/modules .local/build/gopath
+export TMPDIR="$PWD/.local/tmp" GOTMPDIR="$PWD/.local/tmp"
+export GOCACHE="$PWD/.local/build/cache" GOMODCACHE="$PWD/.local/build/modules" GOPATH="$PWD/.local/build/gopath"
+SPLICORE_PERSISTENCE_EVIDENCE="$PWD/.local/evidence/persistence-fresh" \
   go test -json -count=1 -timeout=10m -run '^TestPersistenceReliability$' ./internal/splicore/storage/sqlite
 ```
 
-On native Windows amd64, fetch the pinned compiler and test peers, then import
-the generated environment assignments before running the independent Race job.
+This targeted diagnostic does not replace the complete native release gates.
+Use the Go version in `go.mod` and `GOMAXPROCS=4` as in CI. Production default/full
+builds remain CGO-free; the native Linux Race gate remains mandatory. The release
+contract defines all current Linux profiles, interoperability and artifact retention.
 
-```powershell
-python scripts/qualification/fetch-windows-race-toolchain.py --output D:/external/compiler --github-env D:/external/compiler.env
-python scripts/dev/fetch-restoration-references.py --output D:/external/reference --github-env D:/external/peers.env
-python scripts/qualification/native.py --output D:/external/windows-race
-```
-
-Use the Go version in `go.mod` and `GOMAXPROCS=4` as in CI. The script checks the
-native OS and architecture and preserves the original Race exit and behavior
-evidence. The compiler and independent peers are SHA256-checked test tools.
-Production default/full builds remain CGO-free. The Linux and Windows test
-profiles, interop scope and artifact retention are described in the release
-contract.
+The retained Windows compiler/Race entry points describe historical investigation
+only. Windows amd64 maintenance is paused, Linux ARM64 and Windows ARM64 are frozen,
+and macOS ARM64 is a development host. Historical Windows commands and receipts
+retain their original native identity and results; they are not current operating
+instructions or requirements for a new release.
 
 The persistent test evidence records actual `sqlite_version/source_id`, Schema,
 journal_mode, synchronous, busy_timeout, foreign_keys, checkpoint threshold,
@@ -79,7 +82,7 @@ protocols at an OS-selected port on the exact IPv4/IPv6 address, then releases
 the parent sockets immediately before starting the child without startup retry.
 A separate loopback-only TCP SOCKS sentinel in that child verifies TCP binding
 at the same endpoint; H3 application payload still exclusively uses the original
-QUIC profile. Windows records dynamic/excluded ranges, actual socket outcomes
+QUIC profile. Historical Windows diagnostics record dynamic/excluded ranges, actual socket outcomes
 and child PID ownership; cleanup requires immediate TCP/UDP rebind.
 
 Linux production MaintenanceBackup refuses the running store, then uses
@@ -88,8 +91,8 @@ logical digest, and persists the matching witness. A separately preserved
 synthetic Vault key must decrypt the restored snapshot, survive a new witnessed
 write and reopen, and wrong/missing keys must fail. Keys are never logged or put
 in CI artifacts. AES-256-GCM protects secret fields; metadata is not whole-file
-encrypted. Key identity is recorded without key bytes. Windows production
-maintenance remains Linux-only: the Windows `VACUUM INTO` test is explicitly a
+encrypted. Key identity is recorded without key bytes. Current production
+maintenance is Linux-only: the Windows `VACUUM INTO` test is explicitly a
 test-only snapshot with a copied verified witness, and production Windows backup
 is **NOT EXECUTED**.
 

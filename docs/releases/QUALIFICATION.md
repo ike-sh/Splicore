@@ -1,16 +1,17 @@
 # Release qualification and CI evidence
 
-`Official release` is the unified `AMD64_ONLY` workflow for PRs to `main`,
+`Official release` is the unified `LINUX_AMD64_ONLY` workflow for PRs to `main`,
 pushes to `main` and version Tag pushes. Its build jobs check the Git guard,
-feature inventory and qualification Python tests on both native targets.
+feature inventory and qualification Python tests on native Linux amd64.
 `Performance baseline` is a manual, independent workflow without a release SLO.
 
 | Official target | Native runner | Required execution |
 | --- | --- | --- |
 | Linux amd64 | `ubuntu-24.04` | Release build, default/full build, vet, tests, Linux Race and downloaded-product smoke |
-| Windows amd64 | `windows-2025-vs2026` | Release build, default/full build, vet, tests, native Windows Race and downloaded-product smoke |
 
-ARM64 support is paused and sits outside future builds, CI gates and releases.
+Windows maintenance is paused. Windows and ARM64 sources, prior assets and historical
+qualification results remain unchanged. ARM64 sits outside future CI gates and releases.
+macOS ARM64 development, amd64 emulation and cross-builds cannot establish native Linux qualification.
 The [v0.6.4 record](v0.6.4.md) retains its historical seven-asset inventory.
 The [roadmap](../ROADMAP.md) tracks development on main.
 
@@ -18,18 +19,16 @@ The workflow uses the Go version in `go.mod`, a local toolchain, readonly module
 resolution, Go telemetry off and `GOMAXPROCS=4`. Product, default and full
 builds use `CGO_ENABLED=0`. Full builds use `with_quic,with_utls,with_gvisor`.
 Default and full tests run `./...` with `-json -count=1 -timeout=1200s`.
-Windows keeps `-p=1`. Linux Race uses CGO with the full tags and runs
-`./internal/splicore/... ./protocol/...`. The separate Windows Race job uses
-the pinned test compiler, CGO, full tags and `-p=1` on `./...` with its own
-CGO-free core for process lifecycle checks. The per-command limit is 2,100
-seconds. The default Windows tests verify all former Symlink workflow test
-identities and proof of real link creation, traversal rejection and cleanup.
+Linux Race uses CGO with the full tags and runs
+`./internal/splicore/... ./protocol/...`. The per-command limit is 2,100 seconds.
+The prior Windows default/full/Race and Symlink results retain their historical
+scope and are not future Linux release gates.
 
 Linux uses the owned loopback network namespace from `scripts/dev/isolated-linux.py`.
 Xray, Snell on Linux amd64 and the wireguard-go fixture keep their pinned sources.
 Their archive and executable digests are recorded where applicable.
 The `snell-interop` stage requires pinned Mihomo v1.19.34 and sing-box v1.14.6
-on both amd64 build runners. It executes 12 process directions per platform
+on the native Linux amd64 build runner. It executes 12 process directions
 with 252 application probes: IPv4, IPv6 and localhost destinations, TCP and
 UDP, correct/incorrect PSKs, actual CLI exports, durable listener restart,
 credential rotation and old-key rejection, and single-binding payload counters.
@@ -41,14 +40,12 @@ credential-bearing configuration. See the [profile limits](../protocol/SNELL.md)
 interop and persistence identities and records approved skip reasons.
 
 For a local native `python scripts/release.py qualify --target <target>` run,
-omitting `--evidence-dir` allocates a unique private directory under the
-resolved OS temporary directory. The command prints the evidence path and
-keeps it after success or failure. To choose a location (or if the OS temporary
-path resolves inside a source checkout), pass `--evidence-dir` with a directory
-outside source checkouts. This does not change `--output`, the target's
-`qualification.json`, package layout, or the temporary runtime directory used
-for Windows state reopen tests. Official CI still supplies its explicit
-`RUNNER_TEMP` evidence layout. Stage metadata is created without overwriting
+omitting `--evidence-dir` allocates a unique private directory under the canonical
+checkout's Git-excluded `.local/evidence/`. The directory is retained on success
+or failure. The `.local/` root must be a real directory, excluded through local
+Git configuration and contain no tracked entries. Other source paths remain
+rejected. Official CI retains its explicitly supplied runner-owned evidence path.
+Stage metadata is created without overwriting
 existing entries; any later policy update replaces only that run's regular,
 single-link record. A failure snapshot also never overwrites an existing entry.
 Use a directory and ancestors controlled by the runner, not a directory tree
@@ -74,10 +71,11 @@ the LF/CRLF migration-history compatibility regressions. Inspection derives its
 SQLite SHM index only in a private, disposable snapshot and must leave the
 source DB, WAL, SHM, witness and pending-file presence byte-for-byte unchanged.
 
-`assemble` requires both qualified targets and source-matched Windows Race
-evidence. It verifies the two platform archives and corresponding source, then
-writes `SHA256SUMS` and `RELEASE_MANIFEST.json` for the five-asset set.
-On PR and main, both `download-test` jobs verify and execute the downloaded
+`assemble` requires the qualified Linux target, including native Linux Race.
+It verifies the Linux archive and corresponding offline-rebuilt source, then
+writes `SHA256SUMS` and `RELEASE_MANIFEST.json` for the four-asset set. The
+manifest binds `platform_policy=LINUX_AMD64_ONLY`; new Windows assets are rejected.
+On PR and main, the Linux `download-test` job verifies and executes the downloaded
 candidate, using the current source commit and tree. The smoke requires the VLESS
 process lifecycle with all four traffic subtests, the managed HTTP process
 suite, and both managed SOCKS5 TCP and UDP process suites. The UDP suite requires
@@ -88,9 +86,9 @@ test identities recorded in `qualification_policy.py`.
 
 A Tag push must match the distribution version and the exact `origin/main`
 commit. The `draft` job stages a new Draft after build, Race, assembly and
-provenance checks. It downloads all five assets by ID and verifies their
-GitHub SHA256 digests and the exact candidate checksum list. Both native
-smoke jobs use the verified Draft download. The Tag-only `publication-ready`
+provenance checks. It downloads all four assets by ID and verifies their
+GitHub SHA256 digests and the exact candidate checksum list. The native Linux
+smoke job uses the verified Draft download. The Tag-only `publication-ready`
 job records the release identity **without publishing**. A successful Tag
 run leaves a Draft, not an authorization to make it public. On failure the
 available Draft and diagnostic evidence remain for review. New staging
@@ -122,7 +120,7 @@ conclusions of earlier attempts alongside the effective execution.
 
 On main and Tag pushes, the job compares against the latest `Official release`
 run of the associated merged PR when that run succeeded and used the same
-source tree. PR jobs verify both current target artifacts. PR/main comparison
+source tree. PR jobs verify the current Linux target artifact. PR/main comparison
 is `NOT_EXECUTED` until main or Tag runs. A required missing or unverifiable
 comparison fails the gate and retains the JSON report.
 Ephemeral namespace IDs and load snapshots appear in fingerprints and are
@@ -189,8 +187,8 @@ whose image version the operator controls. [GitHub-hosted runner images](https:/
 ## Verify failure handling
 
 Run `python -m unittest discover -s scripts/qualification -p 'test_*.py'`
-on Linux or Windows. The tests exercise original exit propagation, bounded
-redacted failure evidence, artifact and retry provenance, five-asset draft
+on the configured development host or native Linux. The tests exercise original exit propagation, bounded
+redacted failure evidence, artifact and retry provenance, four-asset draft
 inventory, downloads by asset ID and publication blocking after smoke failure.
 PR and main runs exercise real candidate packaging and native downloaded smoke.
 Only a version Tag push creates a formal Draft. Only the distinct reviewed-main manual publication workflow can make that existing Draft public after independent acceptance and an explicit owner decision. These are properties of the reviewed workflows, not repository-wide access controls.

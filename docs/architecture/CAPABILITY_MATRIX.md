@@ -2,7 +2,8 @@
 
 Protocol profiles are experimental. Native is the runtime engine; protocol
 identity does not imply ownership of another Core process.
-The `AMD64_ONLY` release contract covers Linux and Windows amd64. Qualification
+The `LINUX_AMD64_ONLY` release contract covers Linux amd64. Windows maintenance
+is paused; ARM64 remains frozen. Historical peer/platform records keep their scope. Qualification
 of a profile is limited to its tested behavior and peers. [v0.6.8 source notes](../releases/v0.6.8.md) · [v0.6.7 scope](../releases/v0.6.7.md)
 
 | Protocol/profile | Server and client payload | Security/transport |
@@ -72,7 +73,8 @@ strict policy fails closed. For example, VLESS user changes restart the affected
 runtime generation. Read the live capability API rather than assuming uniform
 hot mutation behavior.
 
-Formal platform support covers Linux and Windows amd64. Native process tests
+Current formal platform support covers Linux amd64. Windows source and historical
+qualification are retained without a new maintenance or release claim. Native process tests
 cover the local control API, VLESS, SOCKS5 and HTTP Proxy transfer, authentication
 refusal, shutdown and persisted listener restoration. The direction audit identifies
 the tested transport combinations and independent peers. [Direction audit](INBOUND_OUTBOUND_MATRIX.md)

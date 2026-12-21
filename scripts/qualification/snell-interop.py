@@ -1321,11 +1321,11 @@ def main():
         p.error("use Windows or Linux amd64")
     wsl = sysname == "Linux" and ("microsoft" in platform.release().lower() or "WSL_DISTRO_NAME" in os.environ)
     environment = "wsl-supplement" if wsl else "windows-native" if sysname == "Windows" else "linux-local"
-    outfile = a.out.resolve()
-    source_root = ROOT.parents[1]
-    if outfile == source_root or source_root in outfile.parents or any(
-        (folder / ".git").exists() and (folder / "go.mod").is_file() for folder in outfile.parents
-    ):
+    sys.path.insert(0, str(ROOT.parent))
+    import release as release_tools
+    try:
+        outfile = release_tools.evidence_output(a.out)
+    except RuntimeError:
         p.error("--out must not target a source checkout")
     ext = ".exe" if sysname == "Windows" else ""
     default = ROOT / "bin" / (sysname.lower() + "-amd64")
@@ -1351,7 +1351,7 @@ def main():
             "published_secrets": False}
     B.put(outfile / "plan.json", plan)
     summary = {"environment": environment, "expected_trials": expected, "cases": {}}
-    with tempfile.TemporaryDirectory(prefix="spc-") as td, open_results(outfile / "results.jsonl") as raw:
+    with tempfile.TemporaryDirectory(prefix="spc-", dir=release_tools.local_paths.temporary(release_tools.ROOT)) as td, open_results(outfile / "results.jsonl") as raw:
         scratch = Path(td).resolve()
         cmd = Commands(bins, scratch / "preflight", outfile / "preflight-commands")
         preflight = {}

@@ -22,20 +22,16 @@ commit=$(git rev-parse HEAD)
 dirty=false
 [[ -z "$(git status --porcelain)" ]] || dirty=true
 suffix=''; [[ "$GOOS" != windows ]] || suffix=.exe
-output=${SPLICORE_OUTPUT:-$root/build/$GOOS-$GOARCH/splicore$suffix}
-[[ "$output" == /* ]] || output="$root/$output"
-if [[ -e "$output" ]]; then
-  [[ -f "$output" && -f "$output.sha256" ]] || { printf 'Refusing to overwrite an untracked build output\n' >&2; exit 1; }
-  expected=$(<"$output.sha256")
-  actual=$(sha256sum -- "$output"); actual=${actual%% *}
-  [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" == "$actual" ]] || { printf 'Existing output differs from the recorded build hash\n' >&2; exit 1; }
-fi
-mkdir -p -- "$(dirname -- "$output")" "$root/build/tmp"
-export GOTMPDIR="$root/build/tmp" TMPDIR="$root/build/tmp"
-export GOCACHE=${GOCACHE:-$root/build/cache/$GOOS} GOMODCACHE=${GOMODCACHE:-$root/build/modules} GOPATH=${GOPATH:-$root/build/gopath}
+output=${SPLICORE_OUTPUT:-$root/.local/build/$GOOS-$GOARCH/splicore$suffix}
+output=$(python3 scripts/dev/local_paths.py build-output "$output")
+local_tmp=$(python3 scripts/dev/local_paths.py directory "$root/.local/tmp")
+export GOTMPDIR="$local_tmp" TMPDIR="$local_tmp" TMP="$local_tmp" TEMP="$local_tmp"
+go_cache=$(python3 scripts/dev/local_paths.py directory "${GOCACHE:-$root/.local/build/cache/$GOOS}")
+go_modules=$(python3 scripts/dev/local_paths.py directory "${GOMODCACHE:-$root/.local/build/modules}")
+go_path=$(python3 scripts/dev/local_paths.py directory "${GOPATH:-$root/.local/build/gopath}")
+export GOCACHE="$go_cache" GOMODCACHE="$go_modules" GOPATH="$go_path"
 vp=github.com/ike-sh/Splicore/internal/splicore/version
 flags="-X=$vp.ProductVersion=$version -X=$vp.Commit=$commit -X=$vp.Dirty=$dirty -X=$vp.BuildTime=$stamp -X=$vp.BuildTags=$tags"
 go build -mod=readonly -trimpath -tags "$tags" -ldflags "$flags" -o "$output" ./cmd/splicore
-hash=$(sha256sum -- "$output"); hash=${hash%% *}
-printf '%s\n' "$hash" > "$output.sha256"
+python3 scripts/dev/local_paths.py receipt "$output"
 printf 'Built %s (%s/%s, CGO=0, commit=%s, dirty=%s)\n' "$output" "$GOOS" "$GOARCH" "$commit" "$dirty"

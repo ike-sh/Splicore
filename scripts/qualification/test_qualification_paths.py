@@ -31,6 +31,35 @@ class ReachesOutputCreation(Exception):
     pass
 
 
+class EvidenceOutputBoundary(unittest.TestCase):
+    def test_cli_rejects_non_ci_external_evidence_before_launch(self):
+        outside = SCRIPTS.parent.parent / 'splicore-evidence-validation-only'
+        with patch.dict(os.environ, GITHUB_ACTIONS='', RUNNER_TEMP=str(outside.parent)):
+            for action in ('build', 'qualify', 'smoke'):
+                argv = ['release.py', action, '--target', 'linux-amd64',
+                        '--evidence-dir', str(outside), '--runtime-binary', 'fixture']
+                with self.subTest(action=action), patch.object(sys, 'argv', argv), \
+                        patch.object(release, action) as launch:
+                    with self.assertRaisesRegex(RuntimeError, r'\.local/ boundary'):
+                        release.main()
+                    launch.assert_not_called()
+
+    def test_hosted_exception_is_limited_to_runner_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp).resolve()
+            checkout, runner = parent / 'checkout', parent / 'runner'
+            checkout.mkdir()
+            runner.mkdir()
+            raw = runner / 'splicore-private/raw'
+            with patch.object(release, 'ROOT', checkout), \
+                    patch.object(release.local_paths, 'canonical_root', return_value=checkout), \
+                    patch.dict(os.environ, GITHUB_ACTIONS='true', RUNNER_TEMP=str(runner)):
+                self.assertEqual(release.evidence_output(raw), raw)
+                with self.assertRaisesRegex(RuntimeError, r'\.local/ boundary'):
+                    release.evidence_output(parent / 'elsewhere')
+                self.assertFalse(raw.exists())
+
+
 class QualificationEvidencePaths(unittest.TestCase):
     def setUp(self):
         fixture = tempfile.TemporaryDirectory()
@@ -42,25 +71,39 @@ class QualificationEvidencePaths(unittest.TestCase):
         (self.checkout/'go.mod').touch()
         self.temp = self.root/'temp'
         self.temp.mkdir()
-        self.target = 'windows-amd64'
+        self.target = 'linux-amd64'
         self.props = {'commit': 'a'*40, 'binary_sha256': release.digest(b'test core')}
         self.snell_dirs = []
         self.log = io.StringIO()
         mocks = ExitStack()
         self.addCleanup(mocks.close)
         mocks.enter_context(patch.object(release, 'ROOT', self.checkout))
+        # This inert source marker is not a Git checkout. Mock only the new
+        # outer output/root contract here; these tests exercise stage/evidence
+        # behavior. Real canonical-root and .local validation are tested against
+        # the maintainer checkout, without creating another repository.
+        original_output = release.local_paths.output_path
+        mocks.enter_context(patch.object(release.local_paths, 'output_path', side_effect=lambda root, value, **kw:
+            Path(value).resolve() if root == self.checkout else original_output(root, value, **kw)))
+        original = release.excluded_local_evidence
+        # The source marker is deliberately an inert fixture, not another Git
+        # checkout. Simulate only its local exclude receipt; real exclusion and
+        # forced-tracking rejection have separate regressions below.
+        mocks.enter_context(patch.object(release, 'excluded_local_evidence', side_effect=lambda path, root:
+            root / '.local' in path.parents if root == self.checkout else original(path, root)))
         mocks.enter_context(patch.object(release.tempfile, 'gettempdir', return_value=str(self.temp)))
         mocks.enter_context(patch.object(release, 'native_target', return_value=self.target))
         mocks.enter_context(patch.object(release, 'identity', return_value={'commit': self.props['commit']}))
         mocks.enter_context(patch.dict(os.environ, dict.fromkeys(PEERS, str(self.checkout/'go.mod'))))
+        mocks.enter_context(patch.dict(os.environ, {'SPLICORE_PRIVATE_NETNS': '1'}))
         mocks.enter_context(redirect_stdout(self.log))
         self.snell = mocks.enter_context(patch.object(release, 'qualify_snell', side_effect=self.snell_stage))
         self.go = mocks.enter_context(patch.object(release, 'run_logged', return_value={'result': 'PASS'}))
         mocks.enter_context(patch.object(release, 'check_behavior'))
 
     def invoke(self, out=None, evidence=None):
-        build = out or self.checkout/'build/release'
-        binary = build/self.target/'splicore.exe'
+        build = out or self.checkout/'.local/build/release'
+        binary = build/self.target/'splicore'
         binary.parent.mkdir(parents=True, exist_ok=True)
         binary.write_bytes(b'test core')
         release.save(binary.with_name('build.json'), self.props)
@@ -76,8 +119,8 @@ class QualificationEvidencePaths(unittest.TestCase):
     def snell_stage(self, binary, meta, target, env, directory):
         self.snell_dirs.append(directory)
         self.assertEqual(directory/'persistence', Path(env['SPLICORE_PERSISTENCE_EVIDENCE']))
-        self.assertEqual(Path(env['TEMP']), Path(env['TMP']))
-        self.assertNotEqual(Path(env['TEMP']), directory)
+        self.assertEqual(Path(env['TMPDIR']), Path(env['GOTMPDIR']))
+        self.assertNotEqual(Path(env['TMPDIR']), directory)
         for name in ('plan','results','summary'):
             # Keep the real evidence names without simulating network success.
             self.assertTrue((directory/'persistence').is_dir())
@@ -89,9 +132,9 @@ class QualificationEvidencePaths(unittest.TestCase):
         return {'result': 'PASS'}
 
     def assert_default_path(self, path):
-        self.assertEqual(path.parent,self.temp)
+        self.assertEqual(path.parent,self.checkout/'.local/evidence')
         self.assertEqual(path,path.resolve(strict=True))
-        self.assertNotIn(self.checkout,path.parents)
+        self.assertIn(self.checkout/'.local',path.parents)
         if os.name=='posix':
             self.assertEqual(path.stat().st_mode&0o777,0o700)
         self.assertIn('Qualification evidence directory: '+str(path),self.log.getvalue())
@@ -127,7 +170,7 @@ class QualificationEvidencePaths(unittest.TestCase):
             self.invoke(**kwargs)
         self.snell.assert_not_called()
         self.go.assert_not_called()
-        self.assertFalse((self.checkout/'build/release'/self.target/'qualification.json').exists())
+        self.assertFalse((self.checkout/'.local/build/release'/self.target/'qualification.json').exists())
 
     def test_explicit_source_and_dotdot_paths_reject_before_any_probe(self):
         for path in (self.checkout/'raw',self.root/'temp/../source/not-created'):
@@ -135,14 +178,14 @@ class QualificationEvidencePaths(unittest.TestCase):
                 self.assert_rejected(evidence=path)
                 self.assertFalse(path.resolve().exists())
 
-    def test_temp_inside_another_checkout_is_rejected_not_reused(self):
+    def test_temp_inside_another_checkout_is_not_reused(self):
         checkout=self.root/'another-checkout'
         checkout.mkdir()
         (checkout/'.git').touch()  # also covers a Git worktree marker
         tmp=checkout/'scratch'
         tmp.mkdir()
         with patch.object(release.tempfile,'gettempdir',return_value=str(tmp)):
-            self.assert_rejected()
+            self.assert_default_path(self.invoke())
         self.assertEqual(list(tmp.iterdir()),[])
 
     def test_symlink_or_junction_into_source_is_rejected(self):
@@ -160,8 +203,6 @@ class QualificationEvidencePaths(unittest.TestCase):
             self.addCleanup(link.unlink)
         self.assertEqual(link.resolve(),self.checkout)
         self.assert_rejected(evidence=link/'raw')
-        with patch.object(release.tempfile,'gettempdir',return_value=str(link)):
-            self.assert_rejected()
         # A preexisting nested alias must not send private persistence or Snell data into source.
         raw=self.root/'external-raw'
         raw.mkdir()
@@ -176,6 +217,8 @@ class QualificationEvidencePaths(unittest.TestCase):
             self.addCleanup(sub.unlink)
         self.assert_rejected(evidence=raw)
         self.assertFalse((self.checkout/'raw').exists())
+        with patch.object(release.tempfile,'gettempdir',return_value=str(link)):
+            self.assert_default_path(self.invoke())
 
     def test_failure_retains_evidence_and_original_exit_code(self):
         def fail(*a):
@@ -189,7 +232,7 @@ class QualificationEvidencePaths(unittest.TestCase):
         self.assert_default_path(destination)
         self.assertTrue((destination/'snell-interop.stderr').is_file())
         self.assertTrue((destination/'snell-interop-matrix/results.jsonl').is_file())
-        self.assertFalse((self.checkout/'build/release'/self.target/'qualification.json').exists())
+        self.assertFalse((self.checkout/'.local/build/release'/self.target/'qualification.json').exists())
         self.go.assert_not_called()
 
     def test_standalone_guard_rejects_checkout_and_accepts_wrapper_path(self):
@@ -200,6 +243,7 @@ class QualificationEvidencePaths(unittest.TestCase):
             args=[str(runner_path),'--splicore','dummy','--mihomo','dummy','--sing-box','dummy','--out',str(where)]
             err=io.StringIO()
             with (patch.object(sys,'argv',args),redirect_stderr(err),
+                  patch('platform.system', return_value='Linux'), patch('platform.machine', return_value='x86_64'),
                   patch('pathlib.Path.mkdir',side_effect=ReachesOutputCreation)):
                 if where==allowed:
                     with self.assertRaises(ReachesOutputCreation):
@@ -247,6 +291,13 @@ class StageEvidencePaths(unittest.TestCase):
         mocks = ExitStack()
         self.addCleanup(mocks.close)
         mocks.enter_context(patch.object(release, 'ROOT', self.checkout))
+        # This inert source marker is not a Git checkout. Mock only the new
+        # outer output/root contract here; these tests exercise stage/evidence
+        # behavior. Real canonical-root and .local validation are tested against
+        # the maintainer checkout, without creating another repository.
+        original_output = release.local_paths.output_path
+        mocks.enter_context(patch.object(release.local_paths, 'output_path', side_effect=lambda root, value, **kw:
+            Path(value).resolve() if root == self.checkout else original_output(root, value, **kw)))
         mocks.enter_context(patch.dict(os.environ, {'GITHUB_ACTIONS': ''}))
         mocks.enter_context(redirect_stdout(self.log))
         # Do not start Go or consult host resources/network for evidence context.

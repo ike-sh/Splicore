@@ -31,7 +31,8 @@ desired state. Physical backups preserve it; current configuration exports omit
 it. Obsolete desktop configuration fields are rejected. Legacy recovery journal
 debt can be retained as opaque history and diagnosed without desktop OS writes.
 
-Official platform support covers Linux and Windows amd64. Foreground local
+Official maintenance and new release qualification cover Linux amd64 only.
+Windows maintenance is paused; historical Windows and ARM64 sources/results remain. Foreground local
 control and VLESS loopback
 traffic, shutdown and restart have bounded native process tests. Linux auto-route,
 Windows service installation, real host networking and hardware qualification

@@ -105,7 +105,7 @@ class QualificationProvenance(unittest.TestCase):
 
     def test_complete_first_attempt(self):
         rows, proof = self.inspect()
-        self.assertEqual(set(rows), {'linux-amd64', 'windows-amd64'})
+        self.assertEqual(set(rows), {'linux-amd64'})
         self.assertEqual(compare.TARGETS, draft.release.TARGETS)
         self.assertTrue(all(data['attempt'] == 1 and data['original_job'] == data['effective_job'] for data in proof.values()))
 
@@ -118,8 +118,7 @@ class QualificationProvenance(unittest.TestCase):
         self.assertEqual(proof['linux-amd64']['artifact_id'], new['id'])
         self.assertEqual(proof['linux-amd64']['attempt'], 2)
         self.assertEqual([job['conclusion'] for job in proof['linux-amd64']['history']], ['failure', 'success'])
-        self.assertEqual(proof['windows-amd64']['attempt'], 1)
-        self.assertNotEqual(proof['windows-amd64']['original_job'], proof['windows-amd64']['effective_job'])
+        self.assertNotIn('windows-amd64', proof)
         self.assertNotIn(1, self.downloaded)
 
     def test_new_failure_invalidates_older_success(self):
@@ -132,8 +131,8 @@ class QualificationProvenance(unittest.TestCase):
     def test_missing_supported_target_is_incomplete(self):
         self.artifacts.pop()
         rows, proof = self.inspect()
-        self.assertEqual(proof['windows-amd64']['result'], 'INCOMPLETE')
-        self.assertEqual(compare.compare(rows, rows, TREE)['windows-amd64']['result'], 'INCOMPLETE')
+        self.assertEqual(proof['linux-amd64']['result'], 'INCOMPLETE')
+        self.assertEqual(compare.compare(rows, rows, TREE)['linux-amd64']['result'], 'INCOMPLETE')
 
     def test_missing_artifact_for_new_success_does_not_fall_back(self):
         self.rerun()
@@ -343,7 +342,7 @@ class DraftStage(unittest.TestCase):
                                     {'vendor/modules.txt': b'offline', 'SOURCE_ID.json': evidence.json_bytes(meta)}, meta['epoch'])
         manifest = {'release': meta, 'platforms': rows, 'corresponding_source': source_name,
                     'assets': {p.name: draft.file_sha256(p) for p in self.candidate.iterdir()},
-                    'windows_race': {'result': 'PASS', 'source': {'commit': HEAD, 'tree': TREE}}}
+                    'platform_policy': draft.release.PLATFORM_POLICY}
         (self.candidate / 'RELEASE_MANIFEST.json').write_bytes(evidence.json_bytes(manifest))
         (self.candidate / 'SHA256SUMS').write_bytes(''.join(f'{draft.file_sha256(p)}  {p.name}\n'
                                                            for p in sorted(self.candidate.iterdir())).encode())
@@ -567,7 +566,7 @@ class DraftStage(unittest.TestCase):
         self.rows[f'releases/{rid}'] = dict(self.record, id=rid)
         outputs = self.stage()
         self.assertEqual(outputs['id'], rid)
-        self.assertEqual(len(self.posts), 6)
+        self.assertEqual(len(self.posts), 1 + len(self.receipts))
         self.assertTrue(all(path.startswith(f'{self.route}/{rid}/assets?name=') for _, path in self.posts[1:]))
         self.assertFalse(any(f'repos/{REPO}/releases/42' in c.args for c in self.cli.call_args_list))
 
@@ -636,7 +635,7 @@ class DraftStage(unittest.TestCase):
                 self.posts.clear()
                 with self.assertRaises(RuntimeError):
                     self.stage()
-                self.assertEqual(len(self.posts), 6)
+                self.assertEqual(len(self.posts), 1 + len(self.receipts))
                 self.assertFalse((self.root / 'roundtrip').exists())
         for key in ('label', 'content_type'):
             with self.subTest(missing=key), patch.dict(asset):
@@ -654,7 +653,7 @@ class DraftStage(unittest.TestCase):
         self.download_bytes[asset['id']] = b'Z' * asset['size']
         with self.assertRaisesRegex(RuntimeError, 'SHA256 mismatch'):
             self.stage()
-        self.assertEqual(len(self.posts), 12)  # Two independent attempts; neither repaired or edited the release.
+        self.assertEqual(len(self.posts), 2 * (1 + len(self.receipts)))  # Two independent attempts; neither repaired or edited the release.
 
     def test_read_only_downloader_rejects_injected_filename_before_any_io(self):
         check = draft.snapshot(self.record, self.version, HEAD)
@@ -668,6 +667,31 @@ class DraftStage(unittest.TestCase):
 
 class BuildQualification(unittest.TestCase):
     version = DraftStage.version
+
+    def test_linux_only_release_inventory_keeps_source_and_both_checksum_manifests(self):
+        self.assertEqual(draft.release.TARGETS, ('linux-amd64',))
+        self.assertEqual(draft.release.asset_names(self.version), {
+            f'splicore-{self.version}-linux-amd64.tar.gz', f'splicore-{self.version}-source.tar.gz',
+            'RELEASE_MANIFEST.json', 'SHA256SUMS'})
+        self.assertNotIn('windows-amd64', compare.JOBS)
+        with self.assertRaisesRegex(RuntimeError, 'unsupported release target'):
+            draft.release.package(Path('unused'), 'windows-amd64')
+
+    def test_local_evidence_requires_real_exclusion_and_no_tracked_entries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root/'.local').mkdir()
+            path = root/'.local/evidence/exclusion-validation-only'
+            with patch.object(draft.release.subprocess, 'run', return_value=Mock(returncode=0)) as ignored, \
+                    patch.object(draft.release.subprocess, 'check_output', return_value='') as tracked:
+                self.assertTrue(draft.release.excluded_local_evidence(path, root))
+                ignored.return_value.returncode = 1
+                with self.assertRaisesRegex(RuntimeError, 'Git-excluded'):
+                    draft.release.excluded_local_evidence(path, root)
+                ignored.return_value.returncode = 0
+                tracked.return_value = '.local/forced-entry'
+                with self.assertRaisesRegex(RuntimeError, 'no tracked files'):
+                    draft.release.excluded_local_evidence(path, root)
 
     def test_missing_smoke_identity_is_not_a_pass(self):
         policy = draft.release.qualification_policy
@@ -689,7 +713,7 @@ class BuildQualification(unittest.TestCase):
             out = Path(temp)
             transfer = out / 'transfer'
             transfer.mkdir()
-            (transfer / 'linux-amd64.json').touch()
+            # The supported target's metadata is genuinely missing.
             (transfer / f'splicore-{self.version}-linux-amd64.tar.gz').touch()
             with patch.object(draft.release, 'identity', return_value={'version': self.version}), \
                     patch.object(draft.release, 'windows_race_result', return_value={'result': 'PASS'}):

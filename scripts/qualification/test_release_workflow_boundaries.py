@@ -40,7 +40,7 @@ class ReleaseWorkflowBoundaries(unittest.TestCase):
     def test_qualification_never_dispatches_or_publishes(self):
         self.assertCountEqual(keys(section(self.stage, 'on'), 2), ['push', 'pull_request'])
         jobs = keys(section(self.stage, 'jobs'), 2)
-        self.assertCountEqual(jobs, ['prepare', 'build', 'windows-race', 'environment-diff', 'assemble',
+        self.assertCountEqual(jobs, ['prepare', 'build', 'environment-diff', 'assemble',
                                      'draft', 'download-test', 'publication-ready'])
         self.assertNotRegex(self.stage, r'publish_release\.py|publish-release\.yml|gh\s+workflow\s+run|/dispatches\b|PUBLICATION_GATE')
 
@@ -54,9 +54,10 @@ class ReleaseWorkflowBoundaries(unittest.TestCase):
 
     def test_qualification_retains_native_draft_and_candidate_paths(self):
         smoke = section(section(self.stage, 'jobs'), 'download-test', 2)
-        for value in ('release-draft-roundtrip', 'release-candidate', 'linux-amd64', 'windows-amd64',
-                      'ubuntu-24.04', 'windows-2025-vs2026', 'scripts/release.py verify', 'scripts/release.py smoke'):
+        for value in ('release-draft-roundtrip', 'release-candidate', 'linux-amd64',
+                      'ubuntu-24.04', 'scripts/release.py verify', 'scripts/release.py smoke'):
             self.assertIn(value, smoke)
+        self.assertNotIn('windows', self.stage)
         ready = section(section(self.stage, 'jobs'), 'publication-ready', 2)
         self.assertIn('download-test', ready)
         self.assertIn('draft', ready)

@@ -21,14 +21,15 @@ GitHub Releases page; source notes alone do not indicate publication.
 
 ## Downloads
 
-Splicore uses the `AMD64_ONLY` support policy. Linux amd64 and Windows amd64
-are the official CI and release targets. ARM64 packages in v0.6.4 are historical
-`BUILD_ONLY` assets. Formal ARM64 support is paused.
+Current source uses `LINUX_AMD64_ONLY`: Linux amd64 is the only maintained CI
+and release target. Windows maintenance is paused; Windows and ARM64 sources
+and published assets remain historical references. ARM64 stays frozen. macOS
+ARM64 is a development host, without native Linux qualification.
 
 | Platform | Archive pattern (`<version>` includes `v`) | Release archive qualification |
 | --- | --- | --- |
 | Linux amd64 | `splicore-<version>-linux-amd64.tar.gz` | Native tests, Linux Race and downloaded smoke |
-| Windows amd64 | `splicore-<version>-windows-amd64.zip` | Native tests, Windows Race and downloaded smoke |
+| Windows amd64 | Historical published archives only | Maintenance paused; no new release asset |
 
 Download `SHA256SUMS` from the same release as your archive and verify the hash
 before extraction. With a single archive on Linux, use
@@ -76,7 +77,7 @@ graceful stop.
 ./splicore stop --config "$HOME/.local/state/splicore/bootstrap.yaml"
 ```
 
-On Windows, open PowerShell in the extracted directory and use the bootstrap
+For historical Windows packages, open PowerShell in the extracted directory and use the bootstrap
 setup in the [Windows run guide](docs/releases/RUNNING_windows.md).
 
 ```powershell
@@ -140,7 +141,8 @@ profile. [Inbound and outbound audit](docs/architecture/INBOUND_OUTBOUND_MATRIX.
 
 ## Build from source
 
-Use Go 1.26.3 or newer. On Linux, run `make build`. On Windows, run
+Use Go 1.26.3 or newer. On native Linux amd64, run `make build`; the default binary is
+`.local/build/linux-amd64/splicore` and temporary files use `.local/tmp/`. The retained historical Windows entry is
 `.\scripts\splicore-build.ps1` in PowerShell. The standard build profile uses
 `CGO_ENABLED=0` and `with_quic,with_utls,with_gvisor`. Cross-compilation
 establishes build compatibility. Native execution and interoperability have

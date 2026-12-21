@@ -25,4 +25,6 @@ is additional to the full default/full/native/Race qualification matrix.
 AWG/Phase37, ShadowQUIC, kernel WireGuard and historical SQLite WAL/P1-B
 candidates remain outside this performance support inventory. Broad real-hardware
 TUN/Wintun and WAN behavior require separate execution. The hosted baseline
-covers Linux and Windows amd64.
+covers Linux amd64 only. Earlier Windows amd64 measurements remain historical;
+Windows maintenance is paused, both ARM64 targets are frozen, and macOS ARM64
+is a development host only.

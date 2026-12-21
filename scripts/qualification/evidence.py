@@ -98,7 +98,14 @@ def resources():
             value['available_cpus'] = bin(affinity.value).count('1')
         return value
     import resource
-    value['available_cpus'] = len(os.sched_getaffinity(0))
+    affinity = getattr(os, 'sched_getaffinity', None)
+    value['available_cpus'] = len(affinity(0)) if affinity else os.cpu_count()
+    if platform.system() != 'Linux':
+        # Development-host observations only. The OS/architecture fingerprint
+        # remains Darwin/arm64; native Linux admission is checked separately.
+        value['limits'] = {name: resource.getrlimit(getattr(resource, 'RLIMIT_' + name))
+                           for name in ('NOFILE', 'NPROC', 'AS', 'MEMLOCK')}
+        return value
     memory = read_small('/proc/meminfo') or ''
     for field, key in [('MemTotal', 'memory_bytes'), ('MemAvailable', 'available_memory_bytes')]:
         match = re.search(r'^' + field + r':\s+(\d+) kB', memory, re.M)

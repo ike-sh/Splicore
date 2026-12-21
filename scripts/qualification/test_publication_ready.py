@@ -41,7 +41,7 @@ def run(tag=True, active=False):
 
 def jobs(tag, active=False):
     result = []
-    names = ('prepare',*r.BUILD.values(),'windows-race','environment-diff','assemble','draft',*r.SMOKE.values(),r.READY)
+    names = ('prepare',*r.BUILD.values(),'environment-diff','assemble','draft',*r.SMOKE.values(),r.READY)
     for k,name in enumerate(names, 1):
         base = name.split(' (')[0]; row = run(tag,active)
         skipped = not tag and base in ('draft',r.READY)
@@ -119,7 +119,7 @@ class LiveGate(unittest.TestCase):
             rows = jobs(tag,active)
             with patch.object(r,'listing',return_value=rows):
                 js, proof = r.jobs_for(run(tag,active),tag,active)
-                self.assertEqual(len(js),10)
+                self.assertEqual(len(js),7)
                 self.assertEqual(r.READY in proof,not tag)
             bad_cases = [rows[:-1], rows+[rows[-1]], [dict(rows[0],run_attempt=2),*rows[1:]], [dict(rows[0],head_sha=PR_HEAD),*rows[1:]]]
             for target in r.TARGETS:

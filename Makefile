@@ -3,7 +3,7 @@ TAGS ?= with_quic,with_utls,with_gvisor
 GOOS ?= $(shell go env GOHOSTOS)
 GOARCH ?= amd64
 EXT := $(if $(filter windows,$(GOOS)),.exe,)
-OUTPUT ?= build/$(GOOS)-$(GOARCH)/$(NAME)$(EXT)
+OUTPUT ?= .local/build/$(GOOS)-$(GOARCH)/$(NAME)$(EXT)
 
 .PHONY: build test vet race verify-runtime build-matrix clean
 
@@ -23,8 +23,7 @@ verify-runtime: build
 	SPLICORE_RUNTIME_BINARY="$(abspath $(OUTPUT))" CGO_ENABLED=0 go test -count=1 -timeout=90s -tags "$(TAGS)" -run '^TestRuntimeBinaryTrafficShutdownAndRestart$$' ./cmd/splicore
 
 build-matrix:
-	$(MAKE) build GOOS=windows GOARCH=amd64
 	$(MAKE) build GOOS=linux GOARCH=amd64
 
 clean:
-	rm -rf -- build
+	@echo "Build outputs are preserved in .local/build/; remove only reviewed generated files explicitly."

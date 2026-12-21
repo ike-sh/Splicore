@@ -247,8 +247,8 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(f.release_state(), published_state)
         self.assertEqual(f.download.call_count, 2)
 
-    def test_stage2_publishes_exact_stage1_draft_with_five_verified_assets(self):
-        # Reuse the actual Stage 1 test transport and inert ELF/PE/source archives, not five checksum placeholders.
+    def test_stage2_publishes_exact_stage1_draft_with_all_verified_assets(self):
+        # Reuse the actual Stage 1 test transport and inert archives, not checksum placeholders.
         stage = parity.DraftStage()
         self.addCleanup(stage.doCleanups)
         stage.setUp()
@@ -259,7 +259,7 @@ class PublicationTest(unittest.TestCase):
         before, data, stage1_posts = copy.deepcopy(f.record), dict(stage.download_bytes), list(stage.posts)
         self.assertIs(before['draft'], True)
         self.assertIsNone(before['published_at'])
-        self.assertEqual(len(before['assets']), 5)
+        self.assertEqual(len(before['assets']), 4)
         self.assertEqual({a['name'] for a in before['assets']}, parity.draft.release.asset_names(stage.version))
         boundary = len(stage.cli.call_args_list)
         with patch.object(parity.draft.release, 'verify', wraps=parity.draft.release.verify) as verify, \
@@ -405,8 +405,8 @@ class PublicationTest(unittest.TestCase):
                             (('subject','latest_before','tag_name'),'v0.6.9'), (('subject','latest_before','id'),99),
                             (('subject','ready_sha256'),'0'*64), (('subject','ready_artifact','id'),777),
                             (('coverage','main_candidate_and_tag_comparison','artifact_id'),501),
-                            (('coverage',),True), (('coverage','tag_windows_race'),{}),
-                            (('coverage','main_windows_smoke','artifact_id'),999), (('coverage','tag_environment_diff','artifact_sha256'),SUMS),
+                            (('coverage',),True), (('coverage','tag_linux_native'),{}),
+                            (('coverage','main_linux_smoke','artifact_id'),999), (('coverage','tag_environment_diff','artifact_sha256'),SUMS),
                             (('coverage','candidate_and_scope','observation'),'PASS')):
             with self.subTest(path=path, value=value):
                 f = Fixture(); setkey(f.report,path,value); f.report_bytes(); self.rejects(f)
@@ -514,7 +514,7 @@ class PublicationTest(unittest.TestCase):
         source = {'commit': COMMIT, 'tree': TREE}
         run['head_commit']['tree_id'] = TREE
         jobs = receipts.jobs(tag=True)
-        next(row for row in jobs if row['name'] == r.BUILD['windows-amd64'])['conclusion'] = 'skipped'
+        next(row for row in jobs if row['name'] == r.BUILD['linux-amd64'])['conclusion'] = 'skipped'
         packed = receipts.zip_bytes({'evidence': b'original bytes'})
         artifact = receipts.receipt('release-candidate', packed)
         job = next(row for row in jobs if row['name'] == 'assemble')

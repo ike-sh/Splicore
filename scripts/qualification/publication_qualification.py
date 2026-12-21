@@ -20,7 +20,8 @@ from qualification import evidence
 check = release.require
 sha = release.digest
 TARGETS = release.TARGETS
-LABELS = dict(zip(TARGETS, ('ubuntu-24.04', 'windows-2025-vs2026')))
+# Windows labels remain readable by historical receipt unit tests only.
+LABELS = {'linux-amd64': 'ubuntu-24.04', 'windows-amd64': 'windows-2025-vs2026'}
 SUM = r'[0-9a-f]{64}'
 MIB = 1 << 20
 STAGES = ('release-build', 'default-build', 'default-vet', 'default-test', 'full-build', 'full-vet', 'full-test', 'snell-interop')
@@ -48,6 +49,10 @@ def select(obj, keys):
 
 
 def timestamp(text):
+    # Go emits up to nine fractional digits. Normalize to datetime precision
+    # before parsing so Python 3.9 and newer runners compare the same instant.
+    text = re.sub(r'(?<=\d\d:\d\d:\d\d)\.([0-9]{1,9})(?=Z$|[+-]\d\d:\d\d$)',
+                  lambda m: '.' + m[1][:6].ljust(6, '0'), text)
     when = datetime.fromisoformat(text.replace('Z', '+00:00'))
     check(when.tzinfo is not None, 'missing timestamp zone')
     return when
@@ -110,7 +115,7 @@ def candidate(files, source, version, git_files):
             else:
                 check(name.startswith('vendor/') or name in ('SOURCE_ID.json', 'BUILDING.md'), 'unexpected corresponding source member')
     check(git_files.keys() <= seen and {'vendor/modules.txt', 'SOURCE_ID.json', 'BUILDING.md'} <= seen, 'incomplete tracked source')
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=release.local_paths.temporary(release.ROOT)) as folder:
         dest = Path(folder)
         for name, raw in assets.items():
             (dest / name).write_bytes(raw)
@@ -259,7 +264,9 @@ def test_results(files, base, row, stage, target):
 
 
 def command(files, stage, target, build=None):
-    check(target in TARGETS and stage in (*STAGES, 'race', 'race-test', 'product-smoke'), 'unknown native stage')
+    # Historical Windows receipts remain inspectable; only TARGETS can enter
+    # a new Candidate/ready record through the complete release verifier.
+    check(target in (*TARGETS, 'windows-amd64') and stage in (*STAGES, 'race', 'race-test', 'product-smoke'), 'unknown native stage')
     base = 'commands/' + stage
     row = parse(files[base + '.json'])
     check(row['result'] == 'PASS' and same(row['exit_code'], 0) and positive(row['child_pid'])
@@ -379,9 +386,9 @@ def record_smoke(env):
     check(target == release.native_target(), 'not the native smoke subject')
     tag = env['GITHUB_REF_TYPE'] == 'tag'
     version = (release.ROOT/'distribution/RELEASE_VERSION').read_text().strip()
-    assets = Path('build/draft-roundtrip' if tag else 'build/downloaded-candidate/final')
+    assets = Path('.local/build/draft-roundtrip' if tag else '.local/build/downloaded-candidate/final')
     name = release.archive_name(version, target)
-    binary = Path('build/downloaded-core') / ('splicore.exe' if target.startswith('windows') else 'splicore')
+    binary = Path('.local/build/downloaded-core') / ('splicore.exe' if target.startswith('windows') else 'splicore')
     dest = Path(env['RUNNER_TEMP']) / 'splicore-public'
     check(parse((dest/'commands/product-smoke.json').read_bytes())['result'] == 'PASS', 'smoke did not pass')
     subject = smoke_subject(target, 'release-draft-roundtrip' if tag else 'release-candidate', name, sha((assets/name).read_bytes()),

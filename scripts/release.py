@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build, qualify and verify official archives using only Python/Go/Git.
 
-Publishing is deliberately owned by the tag-only workflow, not this script.
+Publishing is owned by the separate reviewed manual workflow, not this script.
 """
 import argparse
 import collections
@@ -25,12 +25,13 @@ import tempfile
 import zipfile
 
 sys.dont_write_bytecode = True
-from dev import qualification_policy
+from dev import qualification_policy, local_paths
 from qualification import evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 TAGS = "with_quic,with_utls,with_gvisor"
-TARGETS = ("linux-amd64", "windows-amd64")
+TARGETS = ("linux-amd64",)
+PLATFORM_POLICY = "LINUX_AMD64_ONLY"
 VP = "github.com/ike-sh/Splicore/internal/splicore/version"
 
 
@@ -86,6 +87,8 @@ def native_target():
 def goenv(target, cgo="0"):
     system, arch = target.split("-")
     env = os.environ.copy()
+    local_tmp = str(local_paths.temporary(ROOT))
+    env.update(TMPDIR=local_tmp, GOTMPDIR=local_tmp, TMP=local_tmp, TEMP=local_tmp)
     env.update(GOENV="off", GOTOOLCHAIN="local", GOTELEMETRY="off", GOFLAGS="-mod=readonly",
                GOOS=system, GOARCH=arch, CGO_ENABLED=cgo)
     for key in ("NOTIFY_SOCKET", "LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES", "WATCHDOG_PID", "WATCHDOG_USEC"):
@@ -100,7 +103,8 @@ def flags(meta):
 
 
 def binary_format(data, target):
-    require(target in TARGETS, "unsupported release target")
+    # Retain historical Windows format inspection without admitting a new asset.
+    require(target in (*TARGETS, "windows-amd64"), "unsupported binary format target")
     system, arch = target.split("-")
     if system == "linux":
         require(data[:6] == b"\x7fELF\x02\x01", "expected little-endian ELF64")
@@ -158,9 +162,8 @@ def build(out, target, evidence_dir=None):
     require(match and tuple(map(int, match.groups())) >= (1, 26, 3), "Go >=1.26.3 required")
     binary = out / target / ("splicore.exe" if target.startswith("windows") else "splicore")
     binary.parent.mkdir(parents=True, exist_ok=True)
-    build_tmp = out / target / "build-tmp"
-    build_tmp.mkdir(exist_ok=True)
-    env["GOTMPDIR"] = str(build_tmp)
+    build_tmp = local_paths.directory(ROOT, local_paths.temporary(ROOT) / "release-build")
+    env.update(GOTMPDIR=str(build_tmp), TMPDIR=str(build_tmp), TMP=str(build_tmp), TEMP=str(build_tmp))
     if target.startswith("windows") and os.name == "nt":
         env.update(TEMP=str(build_tmp), TMP=str(build_tmp))
     require(not binary.exists(), "refusing to replace a release build")
@@ -405,25 +408,51 @@ def qualify_snell(binary, meta, target, env, directory):
     return stage
 
 
+def excluded_local_evidence(path, root):
+    local = root / '.local'
+    if local not in path.parents:
+        return False
+    require(local.is_dir() and local.resolve() == local, "local evidence root must not be an alias")
+    ignored = subprocess.run(['git', 'check-ignore', '--quiet', '--', str(path)], cwd=root,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    tracked = subprocess.check_output(['git', 'ls-files', '--', '.local'], cwd=root, text=True).strip()
+    require(ignored.returncode == 0 and not tracked,
+            "local evidence must be Git-excluded and contain no tracked files")
+    return True
+
+
 def qualification_evidence_path(path):
     try:
+        local_paths.no_aliases(path.absolute())
         path = path.resolve()
     except (OSError, RuntimeError) as error:
-        raise RuntimeError("cannot resolve qualification evidence path") from error
+        raise RuntimeError("qualification evidence must be outside a source checkout or in unaliased .local/; cannot resolve path") from error
     root = ROOT.resolve()
+    if excluded_local_evidence(path, root):
+        return path
     # A filesystem anchor may have an unrelated .git marker (e.g. the WSL
     # image root). Treat it as a project checkout only with a source marker,
     # as in the standalone Snell guard. Non-anchor Git roots are all excluded.
     require(path != root and root not in path.parents and not any(
         (parent / ".git").exists() and (parent != Path(parent.anchor) or (parent / "go.mod").is_file())
+        and not (parent == Path(__file__).resolve().parents[1] and excluded_local_evidence(path, parent))
         for parent in (path, *path.parents)
     ), "qualification evidence must be outside a source checkout; use --evidence-dir")
     return path
 
 
+def evidence_output(path):
+    """Limit command-line evidence to private local space or hosted runner temp."""
+    return local_paths.output_path(ROOT, qualification_evidence_path(path), ci_temp=True)
+
+
 def qualification_evidence_directory(evidence_dir, target):
     if evidence_dir is None:
-        parent = qualification_evidence_path(Path(tempfile.gettempdir()))
+        local = ROOT.resolve() / '.local'
+        local.mkdir(mode=0o700, exist_ok=True)
+        require(local.resolve() == local and not local.is_symlink(), "local evidence root must not be an alias")
+        parent = qualification_evidence_path(local / 'evidence')
+        parent.mkdir(mode=0o700, exist_ok=True)
         # Retain the private directory even on failure. Unlike runtime scratch,
         # the matrix, raw stage logs and persistence evidence are deliverables.
         return Path(tempfile.mkdtemp(prefix=f"splicore-qualification-{target}-", dir=parent))
@@ -455,7 +484,7 @@ def qualify(out, target, evidence_dir=None):
     env["SPLICORE_PERSISTENCE_EVIDENCE"] = str(persistence_evidence)
     # Linux needs a private POSIX filesystem. Windows uses a canonical checkout
     # path: hosted TEMP can contain an 8.3 alias rejected by private-file policy.
-    temp_parent = None
+    temp_parent = local_paths.temporary(ROOT)
     if target.startswith("windows"):
         temp_parent = out / "runtime-tmp"
         temp_parent.mkdir(exist_ok=True)
@@ -499,7 +528,7 @@ def smoke(out, target, binary, directory):
     require(target == native_target() and binary.is_file(), "downloaded smoke test requires a native core")
     env = goenv(target)
     env['SPLICORE_RUNTIME_BINARY'] = str(binary)
-    temp_parent = None
+    temp_parent = local_paths.temporary(ROOT)
     if target.startswith('windows'):
         temp_parent = out / 'runtime-tmp'
         temp_parent.mkdir(parents=True, exist_ok=True)
@@ -552,6 +581,7 @@ def write_archive(path, prefix, files, epoch, executable=()):
 
 
 def package(out, target):
+    require(target in TARGETS, "unsupported release target")
     meta = json.loads((out / target / "build.json").read_text())
     require(meta["commit"] == identity()["commit"], "package source differs from build")
     qualification = json.loads((out / target / "qualification.json").read_text())
@@ -594,9 +624,9 @@ def source_archive(out, final, meta):
     save(source / "SOURCE_ID.json", meta)
     (source / "BUILDING.md").write_text(
         "# Corresponding source\n\nThis archive includes the exact tracked release source and vendored Go dependencies.\n"
-        "Use Go 1.26.3. From this directory, select GOOS/GOARCH, set CGO_ENABLED=0, then run:\n\n"
+        "Use Go 1.26.3. From this directory, set GOOS=linux GOARCH=amd64 CGO_ENABLED=0, then run:\n\n"
         "```sh\ngo build -mod=vendor -trimpath -tags=" + TAGS + " -ldflags='" + flags(meta) + "' -o splicore ./cmd/splicore\n```\n"
-        "Use splicore.exe on Windows. Driver and system-network qualification limits remain unchanged.\n", encoding="utf-8")
+        "Only Linux amd64 is maintained for this release. Historical platform sources are retained.\n", encoding="utf-8")
     # Prove this source distribution builds without Git metadata or a module download.
     env = goenv("linux-amd64")
     env.update(GOFLAGS="-mod=vendor", GOPROXY="off", GOSUMDB="off")
@@ -642,7 +672,6 @@ def windows_race_result(directory, meta):
 
 def assemble(out):
     meta = identity()
-    windows_race = windows_race_result(out / "windows-race", meta)
     transfer = out / "transfer"
     expected = {archive_name(meta["version"], target) for target in TARGETS} | {target + ".json" for target in TARGETS}
     require({path.name for path in transfer.iterdir()} == expected, "transfer inventory mismatch")
@@ -667,7 +696,7 @@ def assemble(out):
     source_name = source_archive(out, final, meta)
     assets = {p.name: digest(p.read_bytes()) for p in final.iterdir()}
     manifest = dict(release=meta, platforms=rows, assets=assets, corresponding_source=source_name,
-                    signing="SHA256 only; no digital signature supplied", windows_race=windows_race)
+                    signing="SHA256 only; no digital signature supplied", platform_policy=PLATFORM_POLICY)
     save(final / "RELEASE_MANIFEST.json", manifest)
     (final / "SHA256SUMS").write_text("".join(f"{digest(p.read_bytes())}  {p.name}\n" for p in sorted(final.iterdir())), encoding="utf-8")
     if os.environ.get("GITHUB_REF_TYPE") == "tag":
@@ -726,9 +755,8 @@ def verify(directory, extract_target=None, extract_dir=None, checksums_sha256=No
     for name, checksum in sums.items():
         require(digest((directory / name).read_bytes()) == checksum, "download checksum mismatch: " + name)
     require([row["build"]["target"] for row in manifest["platforms"]] == list(TARGETS), "platform inventory mismatch")
-    race = manifest["windows_race"]
-    require(race["result"] == "PASS" and race["source"] == {key: meta[key] for key in ("commit", "tree")},
-            "verified assets lack source-matched Windows Race evidence")
+    require(manifest.get("platform_policy") == PLATFORM_POLICY and "windows_race" not in manifest,
+            "release platform policy mismatch")
     for row in manifest["platforms"]:
         target = row["build"]["target"]
         require(all(row["build"][key] == meta[key] for key in ("version", "commit", "tree", "build_time", "build_tags")), "manifest source mismatch")
@@ -773,29 +801,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("identity", "build", "qualify", "package", "assemble", "verify", "smoke"))
     parser.add_argument("--target", choices=TARGETS)
-    parser.add_argument("--output", type=Path, default=ROOT / "build/release")
+    parser.add_argument("--output", type=Path, default=ROOT / ".local/build/release")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--runtime-binary", type=Path)
     parser.add_argument("--extract-dir", type=Path)
     parser.add_argument("--checksums-sha256", help="Expected SHA256 of the verified SHA256SUMS file")
     args = parser.parse_args()
-    out = args.output.resolve()
+    out = local_paths.output_path(ROOT, args.output)
+    local_paths.tree(out)
+    if args.evidence_dir is not None:
+        args.evidence_dir = evidence_output(args.evidence_dir)
     if args.action == "identity":
         print(json.dumps(identity(), sort_keys=True))
     elif args.action in ("build", "qualify"):
         require(args.target is not None, "target required")
         {"build": build, "qualify": qualify}[args.action](out, args.target,
-                                                        args.evidence_dir.resolve() if args.evidence_dir else None)
+                                                        args.evidence_dir if args.evidence_dir else None)
     elif args.action == "package":
         require(args.target is not None, "target required")
         package(out, args.target)
     elif args.action == "smoke":
         require(args.target and args.runtime_binary and args.evidence_dir, "smoke requires target, binary and evidence directory")
-        smoke(out, args.target, args.runtime_binary.resolve(), args.evidence_dir.resolve())
+        smoke(out, args.target, args.runtime_binary.resolve(), args.evidence_dir)
     elif args.action == "assemble":
         assemble(out)
     else:
-        verify(out, args.target, args.extract_dir.resolve() if args.extract_dir else None, args.checksums_sha256,
+        verify(out, args.target, local_paths.output_path(ROOT, args.extract_dir) if args.extract_dir else None, args.checksums_sha256,
                expected_source=identity() if args.target else None)
 
 

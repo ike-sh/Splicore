@@ -296,7 +296,7 @@ def stage(repo, version, commit, payload, destination):
         release.stage_entry(path)
     release.verify(candidate, expected_source=source)
     sums = file_sha256(candidate / 'SHA256SUMS')
-    # SHA256SUMS transitively binds the four other verified files; check the API metadata before downloading too.
+    # SHA256SUMS transitively binds the three other verified files; check the API metadata before downloading too.
     hashes = release.checksums((candidate / 'SHA256SUMS').read_bytes().decode('utf-8'))
     hashes['SHA256SUMS'] = sums
     pages = api(repo, 'releases?per_page=100', paginate=True)
@@ -353,7 +353,8 @@ def main():
     parser.add_argument('--payload', type=Path, required=True)
     args = parser.parse_args()
     outputs = stage(os.environ['GITHUB_REPOSITORY'], os.environ['RELEASE_VERSION'], os.environ['RELEASE_COMMIT'],
-                    args.payload, args.output)
+                    release.local_paths.output_path(release.ROOT, args.payload),
+                    release.local_paths.output_path(release.ROOT, args.output))
     write_outputs(Path(os.environ['GITHUB_OUTPUT']), outputs)
     print(snapshot_json(outputs), flush=True)
 

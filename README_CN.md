@@ -19,12 +19,13 @@ sing-box 或 Mihomo 代理核心进程，也不提供桌面 UI。
 解压后只有一个主程序 `splicore` / `splicore.exe`，以及许可证、示例、RUNNING.md
 和内部文件校验清单。运行不需要 Go 或 WSL。提供 SHA256，没有声称数字签名。
 
-当前采用 `AMD64_ONLY` 策略，正式 CI 和发布仅覆盖 Linux amd64、Windows amd64。
-ARM64 官方支持暂停。v0.6.4 的 ARM64 发行包是历史 `BUILD_ONLY` 资产。
+当前源码采用 `LINUX_AMD64_ONLY` 策略，唯一正式维护和发行平台为 Linux amd64。
+Windows amd64 暂停维护，ARM64 继续冻结；保留各平台源码及历史发行资产。
+macOS ARM64 仅作开发宿主机，其本地测试、模拟环境和交叉编译不构成 Linux 原生资格。v0.6.4 的 ARM64 发行包是历史 `BUILD_ONLY` 资产。
 [v0.6.4 资格范围](docs/releases/v0.6.4.md#qualification-scope) 保留当时的测试记录。
 
 真实进程测试覆盖 Help/Version/Check/Run、VLESS 传输、HTTP Proxy、SOCKS5 TCP/UDP、
-错误凭据拒绝、活跃连接关闭、端口释放及 SQLite 重启恢复。两平台均执行候选下载后
+错误凭据拒绝、活跃连接关闭、端口释放及 SQLite 重启恢复。历史双平台结果保留原始范围；未来 Linux 发行要求候选下载后
 Smoke 和原生 Race，各协议的独立对端范围见资格记录。 [资格约定](docs/releases/QUALIFICATION.md)
 
 v0.6.7 明确 Naive H2/H3 的 CloseWrite、并发载体写、Padding、Full Close、
@@ -95,8 +96,9 @@ Windows WG 接收修复仅丢弃已被 Winsock 消耗的 WSAEMSGSIZE 数据报�
 
 ## 从源码构建
 
-使用 Go 1.26.3+：Linux 执行 `make build`，Windows 执行
-`./scripts/splicore-build.ps1`。默认完整标签为 `with_quic,with_utls,with_gvisor`，
+使用 Go 1.26.3+：原生 Linux amd64 执行 `make build`，默认产物为
+`.local/build/linux-amd64/splicore`，临时文件使用 `.local/tmp/`；保留历史 Windows 构建入口
+`./scripts/splicore-build.ps1`，不将其作为未来发行门禁。默认完整标签为 `with_quic,with_utls,with_gvisor`，
 CGO=0；官方构建从最终 main 的精确 Tag Commit 注入版本、提交和时间。
 对应源码归档含 vendor 依赖及无需 Git/下载依赖的构建说明。
 
