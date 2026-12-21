@@ -286,6 +286,26 @@ class EvidenceTests(unittest.TestCase):
             self.assertNotIn(b'TestPassing', failure)
 
 
+    def test_hysteria2_udp_failure_projects_only_scoped_counters(self):
+        line = ('hysteria2_owned_test.go:280: hy2_udp_read user=0 flow=1 start_ms=2 read_ms=3 '
+                'udp_sessions=1 upload=1052672 download=1052672 listener_drops=42')
+        event = dict(Action='output', Package='github.com/ike-sh/Splicore/internal/splicore/engine/native',
+                     Test='TestOwnedHysteria2ParallelAuthAttributionAndDomainTargets',
+                     Output='    ' + line + '\n')
+        self.assertEqual(evidence.protocol_observation(event), line)
+        self.assertEqual(json.loads(evidence.safe_event(json.dumps(event)))['Output'], line + '\n')
+        unknown = line.replace('drops=42', 'drops=unknown')
+        self.assertEqual(evidence.protocol_observation(dict(event, Output=unknown + '\n')), unknown)
+        for bad in (dict(event, Package=PACKAGE), dict(event, Test=event['Test'] + '/other'),
+                    dict(event, Action='fail'), dict(event, Output=line + ' token=' + MARKER + '\n'),
+                    dict(event, Output=line + '\n' + MARKER + '\n'),
+                    dict(event, Output=line.replace('user=0', 'user=2') + '\n'),
+                    dict(event, Output=line.replace('flow=1', 'flow=11') + '\n'),
+                    dict(event, Output=line.replace('drops=42', 'drops=' + '0' * 11) + '\n'),
+                    dict(event, Output=line.replace('owned_test', 'other_test') + '\n')):
+            self.assertEqual(evidence.protocol_observation(bad), '')
+            self.assertNotIn('hy2_udp_read', evidence.safe_event(json.dumps(bad)))
+
     def test_protocol_observations_use_only_known_test_fields(self):
         dns = 'github.com/ike-sh/Splicore/internal/splicore/networkruntime'
         snell = 'github.com/ike-sh/Splicore/internal/splicore/engine/native'

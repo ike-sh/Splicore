@@ -16,6 +16,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/engine/traffic"
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
 	module "github.com/ike-sh/Splicore/internal/splicore/protocol/hysteria2"
+	hypacket "github.com/ike-sh/Splicore/internal/splicore/streamtransport/hysteria/packet"
 	"github.com/ike-sh/Splicore/internal/splicore/underlay"
 	"github.com/ike-sh/Splicore/protocol/hysteria2/backend"
 )
@@ -90,7 +91,7 @@ func (h *hysteria2Handle) Start(ctx context.Context) error {
 		}
 		return identity.Err(identity.Unavailable, "Hysteria2 listener start failed")
 	}
-	h.server, err = backend.NewServer(h.ctx, &admissionPacket{PacketConn: packet, h: h}, backend.ServerConfig{TLS: h.tls, Transport: h.transport, MasqueradeDial: h.protected.DialContext, Authenticate: h.authenticate, TCP: h.tcp, UDP: h.udp})
+	h.server, err = backend.NewServer(h.ctx, h.admissionSocket(packet), backend.ServerConfig{TLS: h.tls, Transport: h.transport, MasqueradeDial: h.protected.DialContext, Authenticate: h.authenticate, TCP: h.tcp, UDP: h.udp})
 	if err != nil {
 		_ = packet.Close()
 		return identity.Err(identity.Unavailable, "Hysteria2 construction failed: "+err.Error())
@@ -100,6 +101,13 @@ func (h *hysteria2Handle) Start(ctx context.Context) error {
 	h.server.Start()
 	return nil
 }
+
+func (h *hysteria2Handle) admissionSocket(p net.PacketConn) net.PacketConn {
+	// The admission gate exposes only net.PacketConn to the transport owner.
+	hypacket.PrepareReceiveBuffer(p)
+	return &admissionPacket{PacketConn: p, h: h}
+}
+
 func (h *hysteria2Handle) Activate() {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()

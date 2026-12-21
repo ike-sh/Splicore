@@ -147,6 +147,12 @@ whose image version the operator controls. [GitHub-hosted runner images](https:/
   synthetic socket ports, phase and byte counts, echo counts, peer cleanup,
   DNS transaction metadata and OS error codes. The projection accepts fixed
   fields only from the corresponding Go test identities.
+- On a failed parallel Hysteria2 UDP read, the same file records synthetic
+  user and flow numbers, elapsed milliseconds at write and read entry since
+  the deadline was set, and the binding's session and byte counters. On
+  Linux amd64, `listener_drops` samples the live loopback listener's kernel
+  drop count across all flows. An unavailable sample is `unknown`. This
+  count alone cannot identify a lost fragment or the cause of a timeout.
 - For `TestMieruNativeMultiInboundLifecycle10x`, inspect `commands/<stage>.failure-details.jsonl`
   in a failing native Go stage. This projection binds diagnostic rows to the
   failed Go test identity. Version 2 requires an attributable `run`…`fail`

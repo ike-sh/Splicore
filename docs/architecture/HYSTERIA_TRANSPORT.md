@@ -133,6 +133,11 @@ overload drops datagrams. Reassembly retains at most 128 partial packets,
 release state and target sockets; reusing an expired Session ID creates a new
 session. The current managed UDP payload maximum remains 4096 bytes.
 
+Stream traffic and UDP fragments share a QUIC socket. Before the admission
+or ownership wrapper hides socket options, the listener and client request
+an 8 MiB receive buffer to absorb bursts. The OS may cap or reject the request.
+The transport keeps the original socket and requires no extra privileges.
+
 Fragmentation accounts for the address/header and adapts to the library's
 reported datagram payload limit. A missing fragment drops the entire packet.
 UDP remains unreliable; there is no application retransmission.
