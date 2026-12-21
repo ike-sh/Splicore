@@ -25,3 +25,6 @@ __pycache__/
 *.swo
 Thumbs.db
 Desktop.ini
+
+# Private local tools, evidence, caches, backups and generated output.
+/.local/

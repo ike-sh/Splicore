@@ -8,9 +8,14 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import secrets
 import time
 
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from dev import local_paths
+
 TAGS = 'with_quic,with_utls,with_gvisor'
 
 
@@ -93,7 +98,7 @@ def scenarios(profile, suite):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--output', required=True, type=Path)
+    p.add_argument('--output', type=Path, default=ROOT / '.local/evidence/performance')
     p.add_argument('--profile', choices=['ci', 'baseline', 'matrix', 'soak'], default='ci')
     p.add_argument('--repeat', type=int, default=1)
     p.add_argument('--suite', choices=['native','wireguard'], default='native')
@@ -103,14 +108,28 @@ def main():
     p.add_argument('--inside', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--parent-netns', type=int, default=0, help=argparse.SUPPRESS)
     args = p.parse_args()
-    out = args.output.resolve()
-    if out == ROOT or ROOT in out.parents or args.repeat < 1:
-        p.error('output must be outside the source tree; repeat must be positive')
-    out.mkdir(parents=True, exist_ok=True)
-    if not args.inside and any(out.iterdir()):
-        p.error('use a fresh output directory; existing evidence is preserved')
+    if args.repeat < 1:
+        p.error('repeat must be positive')
+    try:
+        out = local_paths.directory(ROOT, args.output, fresh=not args.inside, ci_temp=True)
+        local_paths.tree(out)
+        marker = out / '.performance-owner'
+        if args.inside:
+            if not marker.is_file() or not os.environ.get('SPLICORE_PERF_OWNER') or marker.read_text() != os.environ['SPLICORE_PERF_OWNER']:
+                raise RuntimeError('namespace reentry does not own this output directory')
+        else:
+            token = secrets.token_hex(32)
+            with marker.open('x') as stream:
+                stream.write(token)
+    except RuntimeError as error:
+        p.error(str(error))
     binary = out/(args.suite+'-perf'+('.exe' if os.name=='nt' else ''))
     env = os.environ.copy()
+    env['SPLICORE_PERF_OWNER'] = marker.read_text()
+    tmp = str(local_paths.temporary(ROOT))
+    env.update(TMPDIR=tmp, GOTMPDIR=tmp, TMP=tmp, TEMP=tmp)
+    for key, default in (('GOCACHE', '.local/build/cache/performance'), ('GOMODCACHE', '.local/build/modules'), ('GOPATH', '.local/build/gopath')):
+        env[key] = str(local_paths.directory(ROOT, env.get(key, ROOT / default)))
     env.update(CGO_ENABLED='0', GOFLAGS='-mod=readonly', GOTOOLCHAIN='local', GOTELEMETRY='off')
     if not args.inside:
         info = dict(commit=capture(['git','rev-parse','HEAD']), diff_sha256=hashlib.sha256(subprocess.check_output(['git','diff','HEAD'],cwd=ROOT)).hexdigest(),
@@ -141,8 +160,8 @@ def main():
         if not args.parent_netns or os.stat('/proc/self/ns/net').st_ino==args.parent_netns:
             raise RuntimeError('refusing network changes without a newly owned namespace')
         subprocess.run(['ip','link','set','lo','up'],check=True)
-        runtime_tmp=out/'runtime'
-        runtime_tmp.mkdir(exist_ok=True)
+        import tempfile
+        runtime_tmp=Path(tempfile.mkdtemp(prefix='performance-', dir=local_paths.temporary(ROOT)))
         subprocess.run(['mount','-t','tmpfs','-o','mode=700,size=3G','tmpfs',str(runtime_tmp)],check=True)
         env.update(TMPDIR=str(runtime_tmp),GOTMPDIR=str(runtime_tmp))
     deadline=time.monotonic()+args.soak_hours*3600 if args.soak_hours else None

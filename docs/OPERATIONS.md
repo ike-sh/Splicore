@@ -44,6 +44,6 @@ auto-route and real Windows host networking have unqualified areas; Windows
 auto-route remains guarded. Windows foreground local API uses an owner-restricted
 local named pipe; native VLESS loopback traffic and orderly shutdown/restart are
 covered by the runtime process test. Windows service installation and production
-backup remain unavailable. The release qualification contract covers Windows and
-Linux amd64 process behavior. Driver, privilege, route/DNS recovery and host
+backup remain unavailable. The current release qualification contract covers Linux amd64 process behavior.
+Windows maintenance is paused; the preceding Windows scope records historical behavior. Driver, privilege, route/DNS recovery and host
 integration have separate qualification limits.

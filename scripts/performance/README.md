@@ -6,24 +6,36 @@ framing, userspace WireGuard, OS sockets and application payload validation.
 Reference-peer compatibility and security remain separate mandatory release
 gates. No external proxy core is a production dependency.
 
-Use a native Go matching `go.mod` and Python 3.9+. Store **all output, Go caches
-and temporary files outside the checkout**. Set `GOCACHE`, `GOMODCACHE`,
-`GOTMPDIR` and `TMPDIR` (Windows: process-local `TEMP`/`TMP`) accordingly.
+Current formal maintenance, validation and releases target **Linux amd64 only**.
+Windows amd64 maintenance is paused; both Linux ARM64 and Windows ARM64 are frozen.
+macOS ARM64 is a development host, and local/mocked/cross-build checks are never
+native Linux qualification. Historical Windows measurements keep their original
+scope and PASS/FAIL results.
+
+Use native Linux amd64, Go matching `go.mod` and Python 3.9+. Local outputs belong
+under the canonical checkout's Git-excluded `.local/`. The tool defaults to
+`.local/evidence/performance` and requires a fresh or empty output directory.
+It validates the real Git root, configured canonical root when present, ignored
+`.local/` boundary, ownership and file types. Symlinks (including internal aliases),
+hardlinked files, Git metadata, tracked `.local/` content and pre-existing run
+files are rejected. Namespace reentry requires the owning run's receipt; summary
+updates belong only to that run. Keep the checkout/output parents under your control.
+Temporary files use `.local/tmp/`; default Go caches use `.local/build/`.
+An explicit runner-owned `$RUNNER_TEMP` evidence directory remains available only
+inside the existing formal GitHub Actions workflow.
 
 ```sh
-python3 scripts/performance/run.py --profile baseline --repeat 3 --isolate --output /external/perf-baseline
-python3 scripts/performance/run.py --profile matrix --isolate --output /external/perf-matrix
-python3 scripts/performance/run.py --profile ci --conditions all --isolate --output /external/perf-netem
-python3 scripts/performance/run.py --suite wireguard --profile baseline --repeat 3 --isolate --output /external/perf-wg
-python3 scripts/performance/run.py --profile soak --soak-hours 24 --isolate --output /external/perf-24h
-python3 scripts/performance/run.py --profile soak --soak-hours 72 --isolate --output /external/perf-72h
+python3 scripts/performance/run.py --profile baseline --repeat 3 --isolate --output .local/evidence/perf-baseline
+python3 scripts/performance/run.py --profile matrix --isolate --output .local/evidence/perf-matrix
+python3 scripts/performance/run.py --profile ci --conditions all --isolate --output .local/evidence/perf-netem
+python3 scripts/performance/run.py --suite wireguard --profile baseline --repeat 3 --isolate --output .local/evidence/perf-wg
+python3 scripts/performance/run.py --profile soak --soak-hours 24 --isolate --output .local/evidence/perf-24h
+python3 scripts/performance/run.py --profile soak --soak-hours 72 --isolate --output .local/evidence/perf-72h
 ```
 
-On native Windows omit `--isolate`; use `--conditions clean`. Linux builds or
-WSL measurements do not qualify native Windows. `run.ps1` provides an equivalent
-native Windows entry without requiring Python. Use the manual Performance
-baseline workflow for hosted amd64 measurements. See the [roadmap](../../docs/ROADMAP.md)
-for the project priorities.
+The manual Performance baseline workflow measures native Linux amd64. Retained
+`run.ps1` and Windows usage belong to frozen historical investigations; they do
+not resume Windows maintenance. See the [roadmap](../../docs/ROADMAP.md).
 
 `profiles.json` specifies CI smoke, protocol baseline, one-factor matrix and
 soak workloads. Matrix coverage includes 1/10/100 connections, 64 KiB/1 MiB/

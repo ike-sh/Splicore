@@ -1,6 +1,10 @@
 # Protocol direction and interoperability audit
 
-This audit covers the `AMD64_ONLY` profiles in the source tree, including the
+Current maintenance uses `LINUX_AMD64_ONLY`. Windows maintenance is paused and
+ARM64 remains frozen. The baseline L/W results below are historical evidence;
+new release eligibility requires fresh native Linux amd64 execution.
+
+This audit retains the historical `AMD64_ONLY` profiles in the source tree, including the
 managed SOCKS5 addition. Inbound means a Server Core listener with managed
 credentials. Outbound means a Client Core `RemoteNode` and native dialer.
 The address columns describe the destination of the relayed payload. A test of

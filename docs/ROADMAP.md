@@ -1,18 +1,18 @@
 # Splicore roadmap
 
-Main is the development and release baseline. The `AMD64_ONLY` policy covers
-Linux amd64 and Windows amd64. The [qualification contract](releases/QUALIFICATION.md)
+Main is the development and release baseline. The `LINUX_AMD64_ONLY` policy covers
+Linux amd64. Windows maintenance is paused; its sources and historical results remain. The [qualification contract](releases/QUALIFICATION.md)
 defines the gates for each release. ARM64 support is paused. Historical
 qualification and unresolved findings remain in their release and issue records.
 
 | Priority | Work | Evidence required |
 | --- | --- | --- |
-| 1 | Linux and Windows amd64 Core stability | Native process, socket, lifecycle, negative security and Race gates |
+| 1 | Linux amd64 Core stability | Native process, socket, lifecycle, negative security and Race gates |
 | 2 | Real network performance and reliability | Reproducible native measurements with stated conditions and performance targets |
 | 3 | In-house UDP transport and secure handshakes | Loss, cancellation and resource ownership tests plus handshake and rejection evidence |
 | 4 | Multi-protocol operation and interoperability | Native traffic and pinned independent peers for each claimed protocol capability |
 | 5 | SQLite persistence and failure recovery | [Durable commit-witness](architecture/STORAGE_INTEGRITY.md) comparison, acknowledged-loss detection, encrypted state, and fail-closed mutation/runtime checks; automatic damaged-WAL reconstruction remains separate |
-| 6 | Build, release and deployment quality | Exact source and package identity, dual-platform downloaded smoke, and documented deployment scope |
+| 6 | Build, release and deployment quality | Exact source and package identity, Linux downloaded smoke, and documented deployment scope |
 
 Managed HTTP/1.1 joins SOCKS5 under the native inbound lifecycle. The first
 official run for PR #24 failed on a Linux amd64 Snell v5 Race timeout and a
@@ -26,8 +26,9 @@ downloaded smoke. The two historical failures remain unresolved.
 [PR qualification](https://github.com/ike-sh/Splicore/actions/runs/44874906356) · [Main qualification](https://github.com/ike-sh/Splicore/actions/runs/44877182215)
 
 The managed SOCKS5 UDP increment covers authenticated association, protected
-target routing and dual-Core traffic. The same Official release workflow
-requires both platforms to execute the UDP product smoke before publication.
+target routing and dual-Core traffic. The current Official release workflow
+requires native Linux amd64 to execute the UDP product smoke before publication.
+The original dual-platform qualification below remains historical.
 [SOCKS5 UDP settings](CONFIGURATION.md#managed-socks5)
 
 The merged UDP increment passed the native amd64 PR and main gates. The

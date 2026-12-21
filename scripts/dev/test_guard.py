@@ -83,6 +83,16 @@ class GuardTests(unittest.TestCase):
                 guard.pending_prs('codex/final-main-convergence')
             guard.pending_prs('codex/transport')
 
+    def test_public_read_fallback_preserves_pending_pr_gate(self):
+        rows = '[{"number":42,"state":"open","base":{"ref":"main","repo":{"full_name":"ike-sh/Splicore"}},"head":{"ref":"codex/current"},"title":"current"}]'
+        with patch('guard.shutil.which', side_effect=lambda name: None if name == 'gh' or name == 'gh.exe' else 'curl'), patch('guard.run', return_value=rows) as call:
+            guard.pending_prs('codex/current')
+            self.assertIn('--proto', call.call_args.args)
+            with self.assertRaisesRegex(RuntimeError, '#42'):
+                guard.pending_prs('codex/another')
+        with self.assertRaisesRegex(RuntimeError, 'Private/generated'):
+            guard.check_blob('.local/evidence/private.json', b'{}')
+
     def test_wrong_branch_and_outdated_base(self):
         def fake_git(*args):
             answers = {('rev-parse', '--show-toplevel'): '/canonical/source',

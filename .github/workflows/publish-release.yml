@@ -1,0 +1,103 @@
+name: Publish reviewed draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact release tag (v0.x.y)'
+        required: true
+        type: string
+      stage1_run_id:
+        description: 'Completed official tag run ID'
+        required: true
+        type: string
+      stage1_attempt:
+        description: 'Exact tag run attempt'
+        required: true
+        type: string
+      draft_id:
+        description: 'Existing GitHub Release draft database ID'
+        required: true
+        type: string
+      ready_sha256:
+        description: 'SHA256 of raw publication-ready JSON bytes'
+        required: true
+        type: string
+      evidence_pr:
+        description: 'Independent evidence-only PR number'
+        required: true
+        type: string
+      evidence_head:
+        description: 'Full reviewed evidence PR head commit SHA'
+        required: true
+        type: string
+      review_id:
+        description: 'Submitted owner approval review database ID'
+        required: true
+        type: string
+      report_sha256:
+        description: 'SHA256 of immutable evidence report bytes'
+        required: true
+        type: string
+      decision:
+        description: 'Type publish-exact-draft:<draft_id>:make-latest'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  # Same key as Official release on refs/tags/<version>; unrelated refs cannot serialize this workflow by accident.
+  group: official-release-refs/tags/${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Reject dispatch outside the original owner run on canonical main
+        if: >-
+          github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' ||
+          github.repository != 'ike-sh/Splicore' || github.repository_id != '1405893338' ||
+          github.actor_id != '178590596' || github.actor != github.triggering_actor || github.run_attempt != 1
+        run: exit 1
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate decision, immutable evidence and formal qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/qualification/publish_release.py plan
+
+  publish:
+    needs: plan
+    concurrency:
+      group: splicore-official-release-latest-writer
+      cancel-in-progress: false
+    if: >-
+      needs.plan.result == 'success' && github.repository == 'ike-sh/Splicore' &&
+      github.repository_id == '1405893338' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0 # Read the exact qualified notes from the tagged commit, not the PR.
+          persist-credentials: false
+      - name: Recheck live evidence, draft and latest; publish only the exact draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/qualification/publish_release.py publish

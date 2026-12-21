@@ -17,7 +17,6 @@ import evidence
 
 JOBS = {
     'linux-amd64': 'build (linux-amd64)',
-    'windows-amd64': 'build (windows-amd64)',
 }
 TARGETS = tuple(JOBS)
 WORKFLOW = '.github/workflows/release.yml'

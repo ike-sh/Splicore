@@ -164,7 +164,7 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             private, public = root / 'private', root / 'public'
-            target = release.native_target()
+            target = release.native_target() or 'host-development'
             args = ['--private', str(private), '--target', target, '--label', 'unit-test', '--kind', 'release']
             env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', GH_TOKEN='unit-test-env-secret-marker')
             subprocess.run([sys.executable, str(SCRIPTS / 'evidence.py'), 'fingerprint', *args], env=env, check=True)
@@ -513,7 +513,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(results['linux-amd64']['result'], 'DIFFERENCES')
         self.assertEqual(results['linux-amd64']['differences'], [{'field': 'runner.image_version',
                                                                  'pr': '20261116.376.1', 'current': '20261111.127.1'}])
-        self.assertEqual(results['windows-amd64']['result'], 'INCOMPLETE')
+        self.assertEqual(set(results), {'linux-amd64'})
         tag['linux-amd64']['runner']['image_version'] = None
         self.assertEqual(comparison.compare(pr, tag, 'same-tree')['linux-amd64']['result'], 'INCOMPLETE')
         self.assertEqual(comparison.compare(pr, tag, 'different-tree')['linux-amd64']['result'], 'NOT_EXECUTED')

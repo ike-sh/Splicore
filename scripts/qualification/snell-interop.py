@@ -1297,6 +1297,12 @@ def run_reverse(case, bins, pub, scratch, raw):
     return dict(counts, checks_pass=good), stopped
 
 
+def case_scratch(root, case):
+    # Long public case IDs can exhaust Linux's 107-byte Unix socket path.
+    # The full matrix index stays unique and stable even with --case filters.
+    return root / f"c{B.MATRIX.index(case):02d}"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--splicore", type=Path)
@@ -1321,11 +1327,11 @@ def main():
         p.error("use Windows or Linux amd64")
     wsl = sysname == "Linux" and ("microsoft" in platform.release().lower() or "WSL_DISTRO_NAME" in os.environ)
     environment = "wsl-supplement" if wsl else "windows-native" if sysname == "Windows" else "linux-local"
-    outfile = a.out.resolve()
-    source_root = ROOT.parents[1]
-    if outfile == source_root or source_root in outfile.parents or any(
-        (folder / ".git").exists() and (folder / "go.mod").is_file() for folder in outfile.parents
-    ):
+    sys.path.insert(0, str(ROOT.parent))
+    import release as release_tools
+    try:
+        outfile = release_tools.evidence_output(a.out)
+    except RuntimeError:
         p.error("--out must not target a source checkout")
     ext = ".exe" if sysname == "Windows" else ""
     default = ROOT / "bin" / (sysname.lower() + "-amd64")
@@ -1351,7 +1357,7 @@ def main():
             "published_secrets": False}
     B.put(outfile / "plan.json", plan)
     summary = {"environment": environment, "expected_trials": expected, "cases": {}}
-    with tempfile.TemporaryDirectory(prefix="spc-") as td, open_results(outfile / "results.jsonl") as raw:
+    with tempfile.TemporaryDirectory(prefix="spc-", dir=release_tools.local_paths.temporary(release_tools.ROOT)) as td, open_results(outfile / "results.jsonl") as raw:
         scratch = Path(td).resolve()
         cmd = Commands(bins, scratch / "preflight", outfile / "preflight-commands")
         preflight = {}
@@ -1392,9 +1398,9 @@ def main():
                                        else "security_stop") if stopped else "preflight"})
             else:
                 if c[2] == SP:
-                    count, stopped = run_case(c, bins, outfile / cid, scratch / cid, raw, a.lifecycle)
+                    count, stopped = run_case(c, bins, outfile / cid, case_scratch(scratch, c), raw, a.lifecycle)
                 else:
-                    count, stopped = run_reverse(c, bins, outfile / cid, scratch / cid, raw)
+                    count, stopped = run_reverse(c, bins, outfile / cid, case_scratch(scratch, c), raw)
                 if stopped:
                     summary["cleanup_stop" if stopped.get("category") == "cleanup_error" else "security_stop"] = stopped
             summary["cases"][cid] = count

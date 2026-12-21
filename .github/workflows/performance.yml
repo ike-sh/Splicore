@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025-vs2026]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           python scripts/qualification/evidence.py fingerprint --private "$RUNNER_TEMP/splicore-private" \
-            --target '${{ runner.os == 'Linux' && 'linux-amd64' || 'windows-amd64' }}' --label '${{ matrix.os }}' --kind performance
+            --target 'linux-amd64' --label '${{ matrix.os }}' --kind performance
       - name: Instrumented native network baseline
         shell: bash
         run: |
@@ -45,7 +45,7 @@ jobs:
         if: always()
         continue-on-error: true
         with:
-          target: ${{ runner.os == 'Linux' && 'linux-amd64' || 'windows-amd64' }}
+          target: linux-amd64
           label: ${{ matrix.os }}
           kind: performance
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
