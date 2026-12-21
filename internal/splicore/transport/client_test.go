@@ -10,10 +10,11 @@ import (
 	"testing"
 
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
+	"github.com/ike-sh/Splicore/internal/splicore/testkit"
 )
 
 func TestAbsentAndInvalidResponses(t *testing.T) {
-	c := UnixClient(filepath.Join(t.TempDir(), "missing.sock"))
+	c := UnixClient(filepath.Join(testkit.SocketDir(t), "missing.sock"))
 	defer c.Close()
 	if _, err := c.System(context.Background()); !errors.Is(err, ErrNotRunning) {
 		t.Fatal("absent daemon classification", err)

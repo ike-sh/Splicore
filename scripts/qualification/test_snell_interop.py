@@ -17,6 +17,22 @@ SNELL_MATRIX = runpy.run_path(str(SCRIPTS / 'evidence.py'))['snell_matrix']
 
 
 class SnellInteropChecks(unittest.TestCase):
+    def test_private_case_paths_fit_linux_socket_limit(self):
+        helpers = RUNNER['B']
+        # Reproduce the hosted checkout length without storing a machine path.
+        root = Path('/' + 'x' * 34) / '.local/tmp/spc-12345678'
+        suffix = Path('sp-12345678/ctl/core.sock')
+        private = set()
+        for case in helpers.MATRIX:
+            with self.subTest(case=helpers.ident(case)):
+                old = root / helpers.ident(case) / suffix
+                self.assertGreaterEqual(len(old.as_posix().encode()), 108)
+                work = RUNNER['case_scratch'](root, case)
+                self.assertEqual(work.parent, root)
+                self.assertNotIn(work, private)
+                private.add(work)
+                self.assertLess(len((work / suffix).as_posix().encode()), 108)
+
     def test_clean_stop_rejects_early_exit_timeout_and_forced_cleanup(self):
         stop = RUNNER['fully_stopped']
         clean = {'started': True, 'already_exited': False, 'graceful_cli_exit': 0, 'returncode': 0}

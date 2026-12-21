@@ -10,12 +10,13 @@ import (
 
 	"github.com/ike-sh/Splicore/internal/splicore/config"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
+	"github.com/ike-sh/Splicore/internal/splicore/testkit"
 	"github.com/ike-sh/Splicore/internal/splicore/transport"
 	"github.com/ike-sh/Splicore/internal/splicore/version"
 )
 
 func TestFoundationDaemonLifecycle(t *testing.T) {
-	dir := t.TempDir()
+	dir := testkit.SocketDir(t)
 	c := config.Config{Schema: 1, StateDirectory: filepath.Join(dir, "state"), API: config.API{UnixSocket: filepath.Join(dir, "private", "control.sock")}}
 	stop := startFoundationDaemon(t, c)
 	stop()
@@ -75,7 +76,7 @@ func startFoundationDaemon(t *testing.T, c config.Config) func() {
 }
 
 func TestDaemonDuplicateStartAndRestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := testkit.SocketDir(t)
 	c := config.Config{Schema: 1, StateDirectory: filepath.Join(dir, "state"), API: config.API{UnixSocket: filepath.Join(dir, "private", "control.sock")}}
 	for range 2 {
 		stop := startFoundationDaemon(t, c)
@@ -97,7 +98,7 @@ func TestDaemonDuplicateStartAndRestart(t *testing.T) {
 }
 
 func TestDaemonStartupFailureReleasesSocket(t *testing.T) {
-	dir := t.TempDir()
+	dir := testkit.SocketDir(t)
 	c := config.Config{Schema: 1, StateDirectory: filepath.Join(dir, "state"), KeyFile: filepath.Join(dir, "private", "missing.key"), API: config.API{UnixSocket: filepath.Join(dir, "private", "control.sock")}}
 	err := Serve(context.Background(), c)
 	var failure *identity.Error

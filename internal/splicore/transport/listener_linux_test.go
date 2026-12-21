@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ike-sh/Splicore/internal/splicore/testkit"
 )
 
 func TestSocketPermissionsAndPeer(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
+	dir := filepath.Join(testkit.SocketDir(t), "private")
 	path := filepath.Join(dir, "control.sock")
 	listener, err := Listen(path)
 	if err != nil {
@@ -38,7 +40,7 @@ func TestSocketPermissionsAndPeer(t *testing.T) {
 	if _, err = Listen(path); err == nil {
 		t.Fatal("existing socket overwritten")
 	}
-	unsafe := t.TempDir()
+	unsafe := testkit.SocketDir(t)
 	if err = os.Chmod(unsafe, 0o777); err != nil {
 		t.Fatal(err)
 	}

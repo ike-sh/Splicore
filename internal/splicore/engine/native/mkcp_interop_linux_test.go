@@ -24,6 +24,7 @@ import (
 
 	"github.com/ike-sh/Splicore/internal/splicore/domain/access"
 	cfg "github.com/ike-sh/Splicore/internal/splicore/domain/streamtransport"
+	"github.com/ike-sh/Splicore/internal/splicore/testkit"
 	"github.com/ike-sh/Splicore/internal/splicore/underlay"
 	vlbackend "github.com/ike-sh/Splicore/protocol/vless/backend"
 )
@@ -421,7 +422,7 @@ func TestMKCPPinnedXrayInterop(t *testing.T) {
 						if security == "tls" {
 							stream["tlsSettings"] = map[string]any{"serverName": material.ServerName, "allowInsecure": false, "certificates": []any{map[string]any{"usage": "verify", "certificate": strings.Split(strings.TrimSpace(material.CACertificate), "\n")}}}
 						}
-						socket := filepath.Join(t.TempDir(), "xray.sock")
+						socket := filepath.Join(testkit.SocketDir(t), "xray.sock")
 						doc := map[string]any{"log": map[string]any{"loglevel": "info"}, "inbounds": []any{map[string]any{"listen": socket, "port": 1, "protocol": "vless", "settings": map[string]any{"decryption": "none", "clients": []any{map[string]any{"id": "00000000-0000-1000-8000-000000000001"}}}}}, "outbounds": []any{map[string]any{"protocol": protocol, "settings": settings, "streamSettings": stream}}}
 						mkcpReference(t, reference, dir, id, doc, "unix", socket)
 						dial = func(target access.Endpoint) net.Conn { return mkcpInject(t, socket, target) }

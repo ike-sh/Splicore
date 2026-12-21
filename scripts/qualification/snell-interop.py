@@ -1297,6 +1297,12 @@ def run_reverse(case, bins, pub, scratch, raw):
     return dict(counts, checks_pass=good), stopped
 
 
+def case_scratch(root, case):
+    # Long public case IDs can exhaust Linux's 107-byte Unix socket path.
+    # The full matrix index stays unique and stable even with --case filters.
+    return root / f"c{B.MATRIX.index(case):02d}"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--splicore", type=Path)
@@ -1392,9 +1398,9 @@ def main():
                                        else "security_stop") if stopped else "preflight"})
             else:
                 if c[2] == SP:
-                    count, stopped = run_case(c, bins, outfile / cid, scratch / cid, raw, a.lifecycle)
+                    count, stopped = run_case(c, bins, outfile / cid, case_scratch(scratch, c), raw, a.lifecycle)
                 else:
-                    count, stopped = run_reverse(c, bins, outfile / cid, scratch / cid, raw)
+                    count, stopped = run_reverse(c, bins, outfile / cid, case_scratch(scratch, c), raw)
                 if stopped:
                     summary["cleanup_stop" if stopped.get("category") == "cleanup_error" else "security_stop"] = stopped
             summary["cases"][cid] = count

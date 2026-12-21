@@ -18,6 +18,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/cli"
 	"github.com/ike-sh/Splicore/internal/splicore/config"
 	"github.com/ike-sh/Splicore/internal/splicore/storage/sqlite"
+	"github.com/ike-sh/Splicore/internal/splicore/testkit"
 	"github.com/ike-sh/Splicore/internal/splicore/transport"
 	"github.com/ike-sh/Splicore/internal/splicore/version"
 )
@@ -71,7 +72,7 @@ func TestCLIAndAPIShareSystem(t *testing.T) {
 func TestOfflineAndBootstrapCommands(t *testing.T) {
 	ctx := context.Background()
 	var stdout, stderr bytes.Buffer
-	client := transport.UnixClient(filepath.Join(t.TempDir(), "missing.sock"))
+	client := transport.UnixClient(filepath.Join(testkit.SocketDir(t), "missing.sock"))
 	defer client.Close()
 	if cli.Run(ctx, []string{"status"}, &stdout, &stderr, cli.Dependencies{Queries: client}) != 0 || stdout.String() != "not running\n" {
 		t.Fatal("absent daemon not normal", stderr.String())
