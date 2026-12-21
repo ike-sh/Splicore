@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 
 sys.dont_write_bytecode = True
 from publication_qualification import (LABELS, MIB, STAGES, SUM, TARGETS, assets_info, candidate, check, command,
@@ -24,6 +25,8 @@ VERSION = r'v0\.[1-9][0-9]*\.[0-9]+'
 OID = r'[0-9a-f]{40}'
 READY = 'publication-ready'
 READY_FILE = 'PUBLICATION-READY.json'
+API_TIMEOUT = 240
+JOB_LOG_LIMIT = 128 * MIB
 BUILD = {t: f'build ({t})' for t in TARGETS}
 SMOKE = {t: f'download-test ({t}, {LABELS[t]})' for t in TARGETS}
 CAND_STEP = 'Download candidate for native smoke'
@@ -45,7 +48,27 @@ def get(path):
     # No caller can supply a URL, HTTP method, headers or gh flags from artifact data.
     check(path.startswith(('actions/', 'git/', 'commits/')), 'invalid API route')
     cli = shutil.which('gh') or 'gh'
-    return subprocess.check_output([cli, 'api', '--hostname', 'github.com', '--method', 'GET', f'repos/{REPO}/{path}'], timeout=240)
+    argv = [cli, 'api', '--hostname', 'github.com', '--method', 'GET', f'repos/{REPO}/{path}']
+    if not re.fullmatch(r'actions/jobs/[1-9][0-9]*/logs', path):
+        return subprocess.check_output(argv, timeout=API_TIMEOUT)
+
+    # gh rejects ANSI in text responses even on a pipe. Keep the original
+    # bytes private and bound the read before checking the exit receipts.
+    with subprocess.Popen([*argv, '--allow-escape-sequences'], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        timer = threading.Timer(API_TIMEOUT, proc.kill)
+        timer.start()
+        try:
+            data = proc.stdout.read(JOB_LOG_LIMIT + 1)
+            check(len(data) <= JOB_LOG_LIMIT, 'oversized raw job log')
+            code = proc.wait()
+            check(code == 0, f'GitHub job log request failed for {path} (exit {code})')
+            return data
+        finally:
+            timer.cancel()
+            timer.join()
+            if proc.poll() is None:
+                proc.kill()
 
 
 def api(path):
@@ -282,8 +305,9 @@ def verify_environment_baseline(doc, run, source, reviewed, head, current):
 
 
 def job_log(job):
+    check(positive(job['id']), 'invalid job log ID')
     data = get(f'actions/jobs/{job["id"]}/logs')
-    check(0 < len(data) <= 128*MIB, 'missing or oversized raw job log')
+    check(0 < len(data) <= JOB_LOG_LIMIT, 'missing or oversized raw job log')
     return data
 
 
