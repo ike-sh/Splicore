@@ -227,6 +227,11 @@ var phase20NearCategories = [...]string{
 	"client_listener", "client_session", "client_udp", "runtime_background", "unknown",
 }
 
+const (
+	phase20SQLTxWait   = 2
+	phase20SQLRowsWait = 3
+)
+
 func phase20NearCategory(frame string) int {
 	const app = "github.com/ike-sh/Splicore/internal/splicore/application_test."
 	const manager = "github.com/ike-sh/Splicore/internal/splicore/clientruntime.(*Manager)."
@@ -235,10 +240,11 @@ func phase20NearCategory(frame string) int {
 		return 0
 	case "database/sql.(*DB).connectionOpener", "database/sql.(*DB).connectionOpener-fm":
 		return 1
-	case "database/sql.(*Tx).awaitDone":
-		return 2
-	case "database/sql.(*Rows).awaitDone":
-		return 3
+	// Before the watcher first runs, Go 1.26 can report only its launch wrapper.
+	case "database/sql.(*Tx).awaitDone", "database/sql.(*DB).beginDC.gowrap1":
+		return phase20SQLTxWait
+	case "database/sql.(*Rows).awaitDone", "database/sql.(*Rows).initContextClose.gowrap1":
+		return phase20SQLRowsWait
 	case app + "phase20Echo.func1":
 		return 4
 	case app + "phase20Echo.func1.1":
@@ -319,6 +325,41 @@ func phase20LogGoroutineSample(t *testing.T, stage string, round int, sample *ph
 	}
 	t.Logf("phase20_lifecycle stage=%s round=%d event=goroutine_sample result=observed num_before=%d num_after=%d stack_begin_ns=%d stack_end_ns=%d captured=%d truncated=%t parse_complete=%t%s",
 		stage, round, sample.before, sample.after, sample.beginNS, sample.endNS, parsed.captured, sample.truncated, parsed.complete, counts.String())
+}
+
+// ClientStatus reads SQLite in a transaction. Rollback and Rows.Close cancel
+// database/sql watchers without joining them. Wait only for those frames in
+// this serial fixture, within the existing idle budget. Never poll the total
+// count, subtract workers, or resample a failed assertion.
+func phase20WaitSQL(deadline time.Time, scratch []byte, stack func([]byte, bool) int) (int, string) {
+	initial := 0
+	for first := true; ; first = false {
+		n := stack(scratch, true)
+		sample := phase20ParseNearGoroutines(scratch[:n], n == len(scratch))
+		if !sample.complete {
+			return initial, "incomplete"
+		}
+		pending := sample.counts[phase20SQLTxWait] + sample.counts[phase20SQLRowsWait]
+		if first {
+			initial = pending
+		}
+		if !time.Now().Before(deadline) {
+			return initial, "timeout"
+		}
+		if pending == 0 {
+			return initial, "ok"
+		}
+		runtime.Gosched()
+	}
+}
+
+func phase20RequireSQLIdle(t *testing.T, stage string, round int, deadline time.Time, scratch []byte) {
+	t.Helper()
+	pending, result := phase20WaitSQL(deadline, scratch, runtime.Stack)
+	t.Logf("phase20_lifecycle stage=%s round=%d event=sql_cleanup result=%s initial_watchers=%d", stage, round, result, pending)
+	if result != "ok" {
+		t.Fatal("SQL watcher cleanup", result)
+	}
 }
 
 func phase20SampleObserved(s *application.Service, sample *phase20GoroutineSample) (phase20Resources, phase20ResourceAvailability) {
@@ -576,6 +617,7 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 		peak.Sessions = max(peak.Sessions, current.Sessions)
 		phase20RuntimeAction(t, s, stage, cycle, "stop")
 		wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+		idleDeadline, _ := wait.Deadline()
 		idleErr := s.WaitClientIdle(wait)
 		if idleErr != nil {
 			cancel()
@@ -588,6 +630,7 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 		var near *phase20GoroutineSample
 		switch cycle {
 		case 0:
+			phase20RequireSQLIdle(t, "baseline", 0, idleDeadline, baselineSample.stack)
 			near = &baselineSample
 		case 25:
 			near = &stoppedSample
@@ -611,6 +654,10 @@ func TestPhase20ProxyLifetimeAuthRotation25(t *testing.T) {
 			t.Fatalf("resource residue start=%+v end=%+v", start, end)
 		}
 		t.Logf("phase20_lifecycle stage=round round=%d event=resource_check result=ok", cycle)
+		if cycle == 25 {
+			// The stopped sample itself called ClientStatus after its count.
+			phase20RequireSQLIdle(t, "final", 25, idleDeadline, finalSample.stack)
+		}
 	}
 	end, endAvailability := phase20SampleObserved(s, &finalSample)
 	phase20LogResourcePair(t, start, startAvailability, end, endAvailability)

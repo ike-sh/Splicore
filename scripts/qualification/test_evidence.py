@@ -411,6 +411,27 @@ class EvidenceTests(unittest.TestCase):
         for event in invalid:
             self.assertEqual(evidence.protocol_observation(event), '', event)
 
+    def test_phase20_sql_cleanup_schema(self):
+        baseline = ('proxy_interfaces_test.go:420: phase20_lifecycle stage=baseline round=0 '
+                    'event=sql_cleanup result=ok initial_watchers=0')
+        final = baseline.replace('baseline round=0', 'final round=25').replace('watchers=0', 'watchers=12')
+        for line in (baseline, final, final.replace('=ok', '=timeout'), baseline.replace('=ok', '=incomplete')):
+            event = phase20_output(line)
+            self.assertEqual(evidence.protocol_observation(event), line)
+            self.assertEqual(json.loads(evidence.safe_event(json.dumps(event)))['Output'], '[redacted]\n')
+        for event in (
+            phase20_output(final.replace('round=25', 'round=24')),
+            phase20_output(baseline.replace('baseline', 'final')),
+            phase20_output(final.replace('final', 'stopped')),
+            phase20_output(final.replace('=ok', '=ignored')),
+            phase20_output(final.replace('=12', '=012')),
+            phase20_output(final.replace('=12', '=-1')),
+            phase20_output(final.replace('=12', '=1000000')),
+            phase20_output(final + ' token=' + MARKER),
+            phase20_output(final, Package=PACKAGE), phase20_output(final, Test=PHASE20_TEST + '/child'),
+        ):
+            self.assertEqual(evidence.protocol_observation(event), '')
+
     def test_phase20_goroutine_sample_schema(self):
         baseline = phase20_sample('baseline round=0', 10, 20)
         stopped = phase20_sample('stopped round=25', 20, 30)
@@ -469,9 +490,11 @@ class EvidenceTests(unittest.TestCase):
         overlap_final = phase20_sample('final round=25', 29, 31)
         full = [*original[:2], early_stopped, early_final, baseline, baseline, original[2], overlap_stopped,
                 early_final, stopped, stopped, overlap_final, final, final, *original[3:]]
-        followup = [early_final, *original[:2], baseline, overlap_stopped, *original[2:4]]
+        timeout = ('proxy_interfaces_test.go:420: phase20_lifecycle stage=final round=25 '
+                   'event=sql_cleanup result=timeout initial_watchers=12')
+        followup = [early_final, *original[:2], baseline, overlap_stopped, *original[2:4], timeout]
         expected = {'full-test': [*original[:2], baseline, original[2], stopped, final, *original[3:]],
-                    'default-test': [*original[:2], baseline, *original[2:4]]}
+                    'default-test': [*original[:2], baseline, *original[2:4], timeout]}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             private, public = root / 'private', root / 'public'
@@ -495,7 +518,7 @@ class EvidenceTests(unittest.TestCase):
                     release.run_logged(command, env, raw, stage, timeout=30)
                 self.assertEqual(failed.exception.exit_code, EXIT)
             evidence.export(private, public, target, 'unit-test', 'release')
-            for stage, originals in (('full-test', 8), ('default-test', 4)):
+            for stage, originals in (('full-test', 8), ('default-test', 5)):
                 with self.subTest(stage=stage):
                     self.assertEqual((raw / f'{stage}.stdout').read_bytes(), payloads[stage])
                     command = public / 'commands' / stage

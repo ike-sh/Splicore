@@ -221,6 +221,69 @@ created by testing.(*T).Run in goroutine 1
 	}
 }
 
+func TestPhase20LifecycleEvidenceSQLCleanup(t *testing.T) {
+	const launching = `goroutine 21 [runnable]:
+database/sql.(*DB).beginDC.gowrap1()
+	/path/sql.go:1
+
+goroutine 22 [runnable]:
+database/sql.(*Rows).initContextClose.gowrap1()
+	/path/sql.go:2
+`
+	const active = `goroutine 21 [select]:
+database/sql.(*Tx).awaitDone(0x1)
+
+goroutine 22 [select]:
+database/sql.(*Rows).awaitDone(0x2)
+`
+	const other = phase20SyntheticNormalStack + `
+goroutine 23 [IO wait]:
+github.com/ike-sh/Splicore/internal/splicore/clientruntime.(*Manager).serve(0x1)
+created by database/sql.(*DB).beginDC in goroutine 9
+
+goroutine 24 [select]:
+database/sql.(*Rows).initContextClose.gowrap10()
+`
+	for _, text := range []string{launching, active} {
+		parsed := phase20ParseNearGoroutines([]byte(text), false)
+		if !parsed.complete || parsed.counts[phase20SQLTxWait] != 1 || parsed.counts[phase20SQLRowsWait] != 1 {
+			t.Fatalf("SQL watcher categories=%+v", parsed)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		snapshots []string
+		expired   bool
+		initial   int
+		result    string
+	}{
+		{"only-watchers-drain", []string{launching, active, other}, false, 2, "ok"},
+		{"unrelated-workers-remain", []string{other}, false, 0, "ok"},
+		{"watchers-stuck", []string{active}, true, 2, "timeout"},
+		{"drained-too-late", []string{other}, true, 0, "timeout"},
+		{"partial-after-wait", []string{launching, other[:len(other)-1]}, false, 2, "incomplete"},
+		{"buffer-full", []string{other + "\n"}, false, 0, "incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deadline := time.Now().Add(time.Second)
+			if tc.expired {
+				deadline = time.Time{}
+			}
+			calls := 0
+			initial, result := phase20WaitSQL(deadline, make([]byte, len(other)+1), func(buf []byte, all bool) int {
+				if !all || calls >= len(tc.snapshots) {
+					t.Fatalf("unexpected capture all=%t calls=%d", all, calls)
+				}
+				calls++
+				return copy(buf, tc.snapshots[calls-1])
+			})
+			if initial != tc.initial || result != tc.result || calls != len(tc.snapshots) {
+				t.Fatalf("initial=%d result=%q captures=%d", initial, result, calls)
+			}
+		})
+	}
+}
+
 func TestPhase20LifecycleEvidenceFDCategory(t *testing.T) {
 	tests := map[string]string{
 		"socket:[123]":                      "socket",

@@ -147,6 +147,15 @@ whose image version the operator controls. [GitHub-hosted runner images](https:/
   synthetic socket ports, phase and byte counts, echo counts, peer cleanup,
   DNS transaction metadata and OS error codes. The projection accepts fixed
   fields only from the corresponding Go test identities.
+- For `TestPhase20ProxyLifetimeAuthRotation25`, the same file records
+  `sql_cleanup` before the warmup baseline and final count. The serial fixture
+  waits for Go 1.26 `database/sql` transaction and row watchers, including
+  their launch wrappers, within the original three-second idle deadline.
+  `initial_watchers` counts matching frames in the first complete snapshot.
+  An incomplete capture or expired deadline fails the test. The first raw
+  goroutine count at each measurement still determines the baseline + 1
+  check. The round 25 stopped sample precedes its own status query, which
+  can launch more watchers. Only bounded counts and outcomes are retained.
 - On a failed parallel Hysteria2 UDP read, the same file records synthetic
   user and flow numbers, elapsed milliseconds at write and read entry since
   the deadline was set, and the binding's session and byte counters. On
