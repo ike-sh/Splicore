@@ -4,7 +4,7 @@ Protocol profiles are experimental. Native is the runtime engine; protocol
 identity does not imply ownership of another Core process.
 The `LINUX_AMD64_ONLY` release contract covers Linux amd64. Windows maintenance
 is paused; ARM64 remains frozen. Historical peer/platform records keep their scope. Qualification
-of a profile is limited to its tested behavior and peers. [v0.6.8 source notes](../releases/v0.6.8.md) · [v0.6.7 scope](../releases/v0.6.7.md)
+of a profile is limited to its tested behavior and peers. [Release notes](https://github.com/ike-sh/Splicore/releases)
 
 | Protocol/profile | Server and client payload | Security/transport |
 | --- | --- | --- |

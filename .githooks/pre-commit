@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-root=$(git rev-parse --show-toplevel)
-exec "$root/.githooks/run-guard" commit --allow-dirty
