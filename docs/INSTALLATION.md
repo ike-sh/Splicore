@@ -74,9 +74,8 @@ The PowerShell builder accepts `-TargetOS`, `-TargetArch`, `-Action test|vet`,
 and `-Output`. Git supplies commit/dirty metadata; an environment without native
 Git must supply a verified `-Commit` and `-SourceDirty`. Existing outputs can be
 rebuilt only when their accompanying build SHA256 matches. Temporary/cache/output
-defaults of that frozen historical entry remain under `build/`. Current maintained
-Linux tooling instead uses `.local/build/` and `.local/tmp/`; see
-[local output policy](DEVELOPMENT.md#local-development-host).
+defaults of that frozen historical entry remain under `build/`. The Linux builder uses
+`.local/build/` for output and `.local/tmp/` for temporary files.
 
 ## Native Linux packages
 
