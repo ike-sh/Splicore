@@ -80,6 +80,23 @@ def run_fixture(private):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_snell_trial_checks_are_boolean_and_failure_only(self):
+        flags = dict(reply_matched=True, target_request=True, target_reply=True,
+                     wire_c2s=True, wire_s2c=False, wire_bidirectional=False)
+        trial = dict(case='sing-box-v6--splicore-v6', phase='restart-correct', transport='tcp',
+                     address_kind='ipv4', checks=dict(flags, private_path=MARKER), wire=[{'error': MARKER}])
+        records = [dict(trial, outcome=status) for status in ('FAIL', 'PASS', 'NOT_EXECUTED')]
+        records += [dict(trial, outcome='FAIL', checks=value) for value in (
+            {'reply_matched': 1, 'wire_c2s': MARKER, 'wire_s2c': None, 'target_request': []}, [MARKER])]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'results.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in records), encoding='utf-8')
+            matrix = evidence.snell_matrix(root)
+        self.assertNotIn(MARKER, json.dumps(matrix))
+        self.assertEqual(len(matrix['trials']), len(records))
+        self.assertEqual(matrix['trials'][0]['checks'], flags)
+        self.assertTrue(all('checks' not in row for row in matrix['trials'][1:]))
+
     def test_snell_restart_telemetry_projects_only_typed_fields(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

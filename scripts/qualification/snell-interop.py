@@ -225,6 +225,7 @@ def shared_helpers():
         def __init__(self, kind, host, request, reply):
             self.kind, self.host, self.request, self.reply = kind, host, request, reply
             self.stop = threading.Event()
+            self.sent = threading.Event()
             self.lock = threading.Lock()
             self.events, self.errors, self.sockets, self.threads = [], [], [], []
             try:
@@ -244,6 +245,8 @@ def shared_helpers():
         def add(self, event):
             with self.lock:
                 self.events.append(event)
+                if event["event"] == "sent":
+                    self.sent.set()
 
         def serve(self, sock):
             local = sock.getsockname()[0]
@@ -287,6 +290,10 @@ def shared_helpers():
 
 
 
+    def bidirectional(wires):
+        return any(w["backend_connected"] and w["c2s"] > 0 and w["s2c"] > 0 for w in wires)
+
+
     class WireTap:
         """Transparent TCP relay: records real forwarded bytes to the designated Snell server."""
         def __init__(self, server_port):
@@ -294,6 +301,7 @@ def shared_helpers():
             self.sock = listen("tcp")
             self.port = self.sock.getsockname()[1]
             self.lock, self.stop = threading.Lock(), threading.Event()
+            self.progress = threading.Condition(self.lock)
             self.rows, self.connections, self.workers = [], set(), []
             self.thread = threading.Thread(target=self.serve, daemon=True)
             self.thread.start()
@@ -325,8 +333,9 @@ def shared_helpers():
                     if not data:
                         break
                     destination.sendall(data)
-                    with self.lock:
+                    with self.progress:
                         row[direction] += len(data)
+                        self.progress.notify_all()
             except OSError as exc:
                 with self.lock:
                     if not self.stop.is_set():
@@ -364,8 +373,12 @@ def shared_helpers():
             with self.lock:
                 return len(self.rows)
 
-        def after(self, cursor):
-            with self.lock:
+        def after(self, cursor, *, bidirectional_until=None):
+            with self.progress:
+                while bidirectional_until is not None and not bidirectional(self.rows[cursor:]):
+                    remaining = bidirectional_until - time.monotonic()
+                    if remaining <= 0 or not self.progress.wait(remaining):
+                        break
                 return [dict(row) for row in self.rows[cursor:]]
 
         def close(self):
@@ -605,6 +618,20 @@ def shared_helpers():
 
 
 
+    def observe_trial(fixture, tap, cursor, start, auth, reply_matched):
+        observe_until = None
+        if auth == "wrong":
+            time.sleep(max(0, start + NEGATIVE_OBSERVE_SECS - time.monotonic()))
+        elif reply_matched:
+            # Both the target and the relay record writes after send returns.
+            # Share the existing observation window without extending the trial.
+            observe_until = min(start + TRIAL_SECS, time.monotonic() + .1)
+            fixture.sent.wait(max(0, observe_until - time.monotonic()))
+        with fixture.lock:
+            events = list(fixture.events)
+        return events, tap.after(cursor, bidirectional_until=observe_until)
+
+
     def trial(proxy, tap, kind, label, host, case, auth, positive_ok, processes):
         result = {"case": ident(case), "auth": auth, "transport": kind, "address_kind": label,
                   "target_host": host, "started_at": utc(), "trace": {}}
@@ -623,20 +650,10 @@ def shared_helpers():
                                        start + TRIAL_SECS, result["trace"])
             except (EOFError, OSError, ValueError) as exc:
                 defect = error(exc)
-            if auth == "wrong":
-                until = start + NEGATIVE_OBSERVE_SECS
-                time.sleep(max(0, until - time.monotonic()))
-            elif received == reply:
-                # Target threads log writes immediately after send; allow scheduling.
-                until = min(start + TRIAL_SECS, time.monotonic() + .1)
-                while time.monotonic() < until and not any(e["event"] == "sent" for e in fixture.events):
-                    time.sleep(.005)
-            with fixture.lock:
-                events = list(fixture.events)
-            wires = tap.after(cursor)
+            events, wires = observe_trial(fixture, tap, cursor, start, auth, received == reply)
             alive = all(p.alive() for p in processes)
             used_wire = any(w["backend_connected"] and w["c2s"] > 0 for w in wires)
-            bidi_wire = any(w["backend_connected"] and w["c2s"] > 0 and w["s2c"] > 0 for w in wires)
+            bidi_wire = bidirectional(wires)
             hits = [e for e in events if e["event"] in {"accept", "datagram"}]
             target_request = any(e.get("matches_request") for e in events)
             target_reply = any(e["event"] == "sent" and e["sha256"] == sha(reply) for e in events)
@@ -650,6 +667,11 @@ def shared_helpers():
                 passed = positive_ok and used_wire and not hits and not response and rejection and alive
                 reason = ("paired positive passed, wrong PSK travelled selected Snell path, no target ingress/reply"
                           if passed else "negative assertion failed or paired control not positive")
+            if not passed:
+                result["checks"] = dict(reply_matched=received == reply, target_request=target_request,
+                                        target_reply=target_reply, wire_c2s=used_wire,
+                                        wire_s2c=any(w["backend_connected"] and w["s2c"] > 0 for w in wires),
+                                        wire_bidirectional=bidi_wire)
             result.update(outcome="PASS" if passed else "FAIL", reason=reason, app_error=defect,
                         required_positive_pass=positive_ok if auth == "wrong" else None,
                         target_port=fixture.port, target_addresses=fixture.addresses,
