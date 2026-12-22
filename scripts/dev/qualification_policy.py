@@ -142,6 +142,13 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
         required.add('internal/splicore/engine/native/TestSnellV5IPv6UnderlayAndUDP443/false')
     if hosted:
         required.add('internal/splicore/streamtransport/hysteria/' + SYMLINK_TEST)
+        if target == 'linux-amd64':
+            # A passing parent can hide a skipped official peer or address family.
+            for peer in ('Official_false', 'Official_true'):
+                base = 'internal/splicore/engine/native/TestSnellV5'
+                required.add(f'{base}SourceEndpointReuse/{peer}')
+                for host in ('127.0.0.1', '::1'):
+                    required.add(f'{base}NativeAndOfficial/{peer}/{host}')
         if target == 'windows-amd64' and profile == 'default':
             cases = policy['windows_file_underlay']
             required.update(f'{package}/{name}' for package, names in cases.items() for name in names)

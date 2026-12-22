@@ -330,6 +330,17 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(evidence.protocol_observation(bad), '')
             self.assertNotIn('hy2_udp_read', evidence.safe_event(json.dumps(bad)))
 
+    def test_snell_reuse_control_only_exports_echo_counts(self):
+        line = 'snell_v5_test.go:158: snell_v5_echo port=40197 received=11 sent=11'
+        for peer in ('Official_false', 'Official_true'):
+            event = dict(Action='output', Package='github.com/ike-sh/Splicore/internal/splicore/engine/native',
+                         Test='TestSnellV5SourceEndpointReuse/' + peer, Output='    ' + line + '\n')
+            self.assertEqual(evidence.protocol_observation(event), line)
+            for bad in (dict(event, Test=event['Test'] + '/child'), dict(event, Package='other'),
+                        dict(event, Output=line + ' extra=1\n'), dict(event, Output=line + '\n' + MARKER),
+                        dict(event, Output='snell_v5_test.go:12: snell_v5_peer pid=1 exit_code=0 cleanup_kill=requested\n')):
+                self.assertEqual(evidence.protocol_observation(bad), '')
+
     def test_protocol_observations_use_only_known_test_fields(self):
         dns = 'github.com/ike-sh/Splicore/internal/splicore/networkruntime'
         snell = 'github.com/ike-sh/Splicore/internal/splicore/engine/native'
