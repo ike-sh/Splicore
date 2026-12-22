@@ -7,10 +7,23 @@ import (
 	"time"
 )
 
+// PrepareReceiveBuffer requests the same receive backlog as the pinned QUIC
+// transport before a PacketConn wrapper hides SetReadBuffer. Stream bursts and
+// unreliable DATAGRAM fragments share this one socket. Respect the OS limit
+// and keep custom sockets without buffer control usable.
+func PrepareReceiveBuffer(p net.PacketConn) {
+	if socket, ok := p.(interface{ SetReadBuffer(int) error }); ok {
+		_ = socket.SetReadBuffer(8 << 20)
+	}
+}
+
 // Own gates socket writes against final close. QUIC can still have a queued
 // connection-close reply after Transport.Close returns; it must not reach a
 // released socket. It intentionally exposes only the portable PacketConn API.
-func Own(p net.PacketConn) net.PacketConn { return &owner{PacketConn: p} }
+func Own(p net.PacketConn) net.PacketConn {
+	PrepareReceiveBuffer(p)
+	return &owner{PacketConn: p}
+}
 
 type owner struct {
 	net.PacketConn

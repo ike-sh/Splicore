@@ -278,6 +278,10 @@ DNS_FALLBACK_FIELDS = (
     r'dns_fallback_assertion check=(?:answer|counts|protection)',
     r'dns_fallback_counts udp=\d{1,9} tcp=\d{1,9} protection=\d{1,9} fallback=(?:unobserved|tcp_protect|matching_tcp_reply)',
 )
+HYSTERIA2_UDP_FIELDS = (
+    r'hy2_udp_read user=[01] flow=[01] start_ms=[0-9]{1,6} read_ms=[0-9]{1,6} '
+    r'udp_sessions=[0-2] upload=[0-9]{1,7} download=[0-9]{1,7} listener_drops=(?:unknown|[0-9]{1,10})',
+)
 SNELL_V5_FIELDS = (
     r'snell_v5_flow id=(?:[1-9]|1[0-2]) udp_port=\d{1,5} echo_port=\d{1,5} written=\d{1,5} received=\d{1,5} '
     r'phase=(?:listen|write|read|payload|complete) timeout=(?:true|false) elapsed_ms=\d{1,8}',
@@ -383,6 +387,13 @@ def protocol_observation(event):
         line = output.strip()
         site = re.match(re.escape(source) + r':\d{1,6}: ', line)
     elif (package == 'github.com/ike-sh/Splicore/internal/splicore/engine/native'
+          and test == 'TestOwnedHysteria2ParallelAuthAttributionAndDomainTargets'):
+        if not output.isascii() or '\r' in output or not output.endswith('\n') or output.count('\n') != 1:
+            return ''
+        fields = HYSTERIA2_UDP_FIELDS
+        line = output[:-1].removeprefix('    ')
+        site = re.match(r'hysteria2_owned_test\.go:[1-9][0-9]{0,5}: ', line)
+    elif (package == 'github.com/ike-sh/Splicore/internal/splicore/engine/native'
           and re.fullmatch(r'TestSnellV5NativeAndOfficial/Official_(?:true|false)(?:/(?:127\.0\.0\.1|::1))?', test)):
         source, fields = 'snell_v5_test.go', SNELL_V5_FIELDS
         line = output.strip()
@@ -423,7 +434,7 @@ def protocol_observations(path):
             if scanned > 64 * MIB or len(lines) >= 256:
                 return b''.join(lines) + limit
             if not raw.startswith(b'{') or not any(marker in raw for marker in
-                    (b'snell_v5_', b'dns_fallback_', b'phase20_lifecycle')):
+                    (b'snell_v5_', b'dns_fallback_', b'hy2_udp_read ', b'phase20_lifecycle')):
                 continue
             event = lifecycle.obj(raw)
             if not (observation := protocol_observation(event)):

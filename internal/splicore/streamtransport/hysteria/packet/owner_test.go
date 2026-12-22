@@ -9,6 +9,31 @@ import (
 	"time"
 )
 
+type limitedBufferSocket struct {
+	*capture
+	requests []int
+}
+
+func (p *limitedBufferSocket) SetReadBuffer(n int) error {
+	p.requests = append(p.requests, n)
+	return errors.ErrUnsupported
+}
+
+func TestOwnedSocketReceiveBufferIsBestEffort(t *testing.T) {
+	raw := &limitedBufferSocket{capture: &capture{}}
+	p := Own(raw)
+	defer p.Close()
+	if len(raw.requests) != 1 || raw.requests[0] != 8<<20 {
+		t.Fatal("unexpected receive buffer request", raw.requests)
+	}
+	if _, ok := p.(interface{ SetReadBuffer(int) error }); ok {
+		t.Fatal("socket options escaped the owner")
+	}
+	if n, err := p.WriteTo([]byte{42}, peer); n != 1 || err != nil {
+		t.Fatal("buffer request failure disabled transport", n, err)
+	}
+}
+
 type blockedOwnerSocket struct {
 	*capture
 	entered, interrupted chan struct{}

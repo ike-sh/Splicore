@@ -257,19 +257,30 @@ func TestOwnedHysteria2ParallelAuthAttributionAndDomainTargets(t *testing.T) {
 					return
 				}
 				defer p.Close()
-				p.SetDeadline(time.Now().Add(15 * time.Second))
+				armed := time.Now()
+				if err := p.SetDeadline(armed.Add(15 * time.Second)); err != nil {
+					t.Error(err)
+					ready <- struct{}{}
+					return
+				}
 				ready <- struct{}{}
 				if !fixture.WaitStart() {
 					return
 				}
 				want := bytes.Repeat([]byte{byte(user), byte(flow), 71, 0}, 1024)
+				startMS := time.Since(armed).Milliseconds()
 				if _, e = p.WriteTo(want, nil); e != nil {
 					t.Error(e)
 					return
 				}
 				b := make([]byte, 4096)
+				readMS := time.Since(armed).Milliseconds()
 				n, _, e := p.ReadFrom(b)
 				if e != nil || !bytes.Equal(b[:n], want) {
+					stats := h.(ports.AttributedStats).BindingStats(in.Bindings[user].ID)
+					drops := hysteria2ListenerDrops(in.Inbound.Listeners[0].Endpoint.Port)
+					t.Logf("hy2_udp_read user=%d flow=%d start_ms=%d read_ms=%d udp_sessions=%d upload=%d download=%d listener_drops=%s",
+						user, flow, startMS, readMS, stats.UDPSessions, stats.Upload, stats.Download, drops)
 					t.Error("parallel user UDP", user, flow, e)
 				}
 			}) {
