@@ -36,6 +36,13 @@ Missing peers, skips or incomplete cleanup prevent packaging and assembly.
 The protected v5 DRS/QUIC and official Linux peer tests remain separate.
 The public `snell-interop-matrix.json` carries bounded results without
 credential-bearing configuration. See the [profile limits](../protocol/SNELL.md).
+After an exact reply, the target send event and bidirectional relay counters
+share a 100 ms observation window capped by the original four-second trial
+deadline. Each direction must have forwarded bytes on the same connected
+relay socket pair opened during that trial. Wrong and old keys retain the
+full negative observation period. Failed trials can include boolean `checks`
+for the reply, target request and send, and each relay direction. Missing
+flags are unknown. Raw relay records stay private.
 `qualification_policy.py` enforces required traffic, lifecycle, safety,
 interop and persistence identities and records approved skip reasons.
 

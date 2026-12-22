@@ -778,6 +778,12 @@ def snell_matrix(folder):
                     row[name] = event[name]
             if type(event.get('target_ingress')) is int and 0 <= event['target_ingress'] <= 65535:
                 row['target_ingress'] = event['target_ingress']
+            checks = event.get('checks')
+            if outcome == 'FAIL' and isinstance(checks, dict):
+                allowed = ('reply_matched', 'target_request', 'target_reply', 'wire_c2s', 'wire_s2c', 'wire_bidirectional')
+                flags = {name: checks[name] for name in allowed if type(checks.get(name)) is bool}
+                if flags:
+                    row['checks'] = flags
             # Never serialize diagnostic strings, command/config content, or raw wire data.
             rows.append(row)
     return {'schema': 1, 'passed': summary.get('passed') is True, 'cases': cases, 'trials': rows, 'lifecycle': lifecycle}

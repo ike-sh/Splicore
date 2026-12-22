@@ -7,6 +7,8 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -56,6 +58,94 @@ class SnellInteropChecks(unittest.TestCase):
                     snapshot = dict.fromkeys(scopes, zero)
                     snapshot[scope] = dict(zero, **{key: 1})
                     self.assertFalse(idle(snapshot))
+
+
+class SnellRelayObservation(unittest.TestCase):
+    def setUp(self):
+        self.tap = RUNNER['B'].WireTap(0)
+        self.addCleanup(lambda: self.assertTrue(self.tap.close()))
+
+    def test_forwarded_reply_precedes_accounting(self):
+        # Pause the real copy loop after forwarding, before it can record the bytes.
+        row = dict(backend_connected=True, c2s=61, s2c=0)
+        self.tap.rows.append(row)
+        forwarded, release = threading.Event(), threading.Event()
+        source, destination = Mock(), Mock()
+        source.recv.side_effect = [b'r' * 59, b'']
+
+        def send(data):
+            forwarded.set()
+            release.wait(3)
+
+        destination.sendall.side_effect = send
+        worker = threading.Thread(target=self.tap.copy, args=(source, destination, row, 's2c'))
+        worker.start()
+        try:
+            self.assertTrue(forwarded.wait(2))
+            self.assertEqual(self.tap.after(0)[0]['s2c'], 0)
+            wait = self.tap.progress.wait
+
+            def publish(timeout):
+                release.set()
+                return wait(timeout)
+
+            with patch.object(self.tap.progress, 'wait', side_effect=publish) as blocked:
+                snapshot = self.tap.after(0, bidirectional_until=time.monotonic() + 2)
+            blocked.assert_called()
+            self.assertEqual(snapshot[0]['s2c'], 59)
+        finally:
+            release.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+
+    def test_only_one_new_connected_row_can_prove_both_directions(self):
+        bidirectional = RUNNER['B'].bidirectional
+        self.tap.rows.append(dict(backend_connected=True, c2s=1, s2c=1))
+        cursor = self.tap.cursor()
+        self.tap.rows.extend([dict(backend_connected=True, c2s=1, s2c=0),
+                              dict(backend_connected=True, c2s=0, s2c=1),
+                              dict(backend_connected=False, c2s=1, s2c=1)])
+        with patch.object(self.tap.progress, 'wait', side_effect=AssertionError('unexpected wait')):
+            self.assertFalse(bidirectional(self.tap.after(cursor)))
+            expired = self.tap.after(cursor, bidirectional_until=0)
+            self.tap.rows[-1]['backend_connected'] = True
+            self.assertTrue(bidirectional(self.tap.after(cursor, bidirectional_until=time.monotonic() + 1)))
+        self.assertFalse(bidirectional(expired))
+
+    def test_failed_send_cannot_supply_missing_direction(self):
+        row = dict(backend_connected=True, c2s=61, s2c=0)
+        source, destination = Mock(), Mock()
+        source.recv.return_value = b'reply'
+        destination.sendall.side_effect = BrokenPipeError()
+        self.tap.copy(source, destination, row, 's2c')
+        self.assertEqual(row['s2c'], 0)
+        self.assertFalse(RUNNER['B'].bidirectional([row]))
+
+    def test_target_and_relay_share_one_capped_window(self):
+        observe = RUNNER['B'].observe_trial
+        for now, deadline in ((1.0, 1.1), (3.98, 4.0)):
+            with self.subTest(now=now):
+                clock = Mock()
+                clock.monotonic.side_effect = [now, now, deadline - .005]
+                fixture = SimpleNamespace(lock=threading.Lock(), sent=Mock(), events=[])
+                with (patch.dict(observe.__globals__, {'time': clock}),
+                      patch.object(self.tap.progress, 'wait', return_value=False) as wait):
+                    self.assertEqual(observe(fixture, self.tap, 0, 0, 'correct', True), ([], []))
+                self.assertAlmostEqual(fixture.sent.wait.call_args.args[0], deadline - now)
+                self.assertAlmostEqual(wait.call_args.args[0], .005)
+                clock.sleep.assert_not_called()
+
+    def test_wrong_key_keeps_full_observation_and_bad_reply_never_waits_for_success(self):
+        observe = RUNNER['B'].observe_trial
+        clock = Mock()
+        clock.monotonic.return_value = 1
+        fixture = SimpleNamespace(lock=threading.Lock(), sent=Mock(), events=[])
+        with (patch.dict(observe.__globals__, {'time': clock}),
+              patch.object(self.tap.progress, 'wait', side_effect=AssertionError('unexpected relay wait'))):
+            observe(fixture, self.tap, 0, 0, 'wrong', True)
+            observe(fixture, self.tap, 0, 0, 'correct', False)
+        clock.sleep.assert_called_once_with(RUNNER['B'].NEGATIVE_OBSERVE_SECS - 1)
+        fixture.sent.wait.assert_not_called()
 
 
 class SnellSetupDiagnostics(unittest.TestCase):
