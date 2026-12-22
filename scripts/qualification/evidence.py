@@ -295,11 +295,16 @@ PHASE20_RESOURCES = (r'goroutines=' + PHASE20_COUNT + r' fds=' + PHASE20_COUNT +
                      r' listeners=' + PHASE20_COUNT + r' sessions=' + PHASE20_COUNT +
                      r' udp_workers=' + PHASE20_COUNT + r' fds_known=(?:true|false)'
                      r' status_known=(?:true|false) stack_complete=(?:true|false)')
+# The snapshot uses a fixed-size buffer. Six digits suffice for captured headers
+# and keep even the widest sample within the existing 512-byte output allowance.
+PHASE20_SAMPLE_COUNT = r'(?:0|[1-9][0-9]{0,5})'
 PHASE20_LIFECYCLE_FIELDS = (
     r'phase20_lifecycle stage=setup round=0 event=runtime_stop result=(?:ok|plan_error|apply_error)',
     r'phase20_lifecycle ' + PHASE20_SCOPE +
     r' event=runtime_(?:start|stop) result=(?:ok|plan_error|apply_error)',
     r'phase20_lifecycle ' + PHASE20_SCOPE + r' event=idle_wait result=(?:ok|error)',
+    r'phase20_lifecycle stage=(?:baseline round=0|final round=25) event=sql_cleanup '
+    r'result=(?:ok|timeout|incomplete) initial_watchers=' + PHASE20_SAMPLE_COUNT,
     r'phase20_lifecycle ' + PHASE20_SCOPE +
     r' event=running_sample result=observed stopped=false ' + PHASE20_RESOURCES,
     r'phase20_lifecycle ' + PHASE20_SCOPE +
@@ -337,9 +342,6 @@ PHASE20_LIFECYCLE_FIELDS = (
     r'phase20_lifecycle stage=final round=25 event=complete result=ok',
 )
 PHASE20_SAMPLE_SCOPES = ('baseline round=0', 'stopped round=25', 'final round=25')
-# The snapshot uses a fixed-size buffer; six digits suffice for captured headers
-# and keep even the widest sample within the existing 512-byte output allowance.
-PHASE20_SAMPLE_COUNT = r'(?:0|[1-9][0-9]{0,5})'
 PHASE20_SAMPLE_NS = r'(?:0|[1-9][0-9]{0,12})'
 PHASE20_SAMPLE_CATEGORIES = ('testing', 'sql_opener', 'sql_tx_wait', 'sql_rows_wait', 'echo_accept',
                              'echo_connection', 'client_listener', 'client_session', 'client_udp',
