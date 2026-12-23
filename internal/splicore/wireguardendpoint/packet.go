@@ -17,6 +17,7 @@ import (
 // Its mutex orders registration, completion, Close and deadline changes. Payload
 // I/O never holds the mutex. The endpoint tracks the association's close barrier.
 type routedPacket struct {
+	link *peerLink
 	net.PacketConn
 	endpoint     *Endpoint
 	local        netip.Addr
@@ -45,8 +46,15 @@ type packetWrite struct {
 }
 
 func newRoutedPacket(conn net.PacketConn, e *Endpoint, local netip.Addr) (*routedPacket, error) {
-	p := &routedPacket{PacketConn: conn, endpoint: e, local: local, reads: make(map[*packetRead]struct{}), writes: make(map[*packetWrite]struct{})}
-	release, err := e.pending.Track(p)
+	return newOwnedPacket(conn, e, local, nil)
+}
+func newOwnedPacket(conn net.PacketConn, e *Endpoint, local netip.Addr, link *peerLink) (*routedPacket, error) {
+	p := &routedPacket{link: link, PacketConn: conn, endpoint: e, local: local, reads: make(map[*packetRead]struct{}), writes: make(map[*packetWrite]struct{})}
+	owner := e.pending
+	if link != nil {
+		owner = link.packets
+	}
+	release, err := owner.Track(p)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -181,6 +189,9 @@ func (p *routedPacket) WriteTo(b []byte, address net.Addr) (n int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	if p.link != nil && p.endpoint.managed.lookup(target.Addr()) != p.link {
+		return 0, net.ErrClosed
+	}
 	if local != p.local {
 		return 0, errors.New("WireGuard UDP address family differs from association")
 	}
@@ -188,7 +199,13 @@ func (p *routedPacket) WriteTo(b []byte, address net.Addr) (n int, err error) {
 	if local.Is6() {
 		overhead = 48
 	}
-	if len(b) > p.endpoint.config.InnerMTU()-overhead {
+	var mtu int
+	if p.link != nil {
+		mtu = p.link.device.mtu
+	} else {
+		mtu = p.endpoint.config.InnerMTU()
+	}
+	if len(b) > mtu-overhead {
 		return 0, errors.New("WireGuard UDP payload exceeds inner MTU")
 	}
 	p.mu.Lock()

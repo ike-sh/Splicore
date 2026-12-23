@@ -124,3 +124,34 @@ func FuzzRuleCompilation(f *testing.F) {
 		_ = m.Match(Query{Domain: domain, Port: port, Network: "tcp", Resolved: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, P.Action{Kind: P.Reject}, true)
 	})
 }
+
+func TestManagedWireGuardPeerRuleSurvivesRotation(t *testing.T) {
+	match := P.RuleMatch{EndpointTags: []string{"office"}, PeerIDs: []string{"phone"}}
+	c := P.Config{Route: P.RouteProfile{Rules: []P.RouteRule{{ID: testID(1), Name: "phone", Match: match, Action: P.Action{Kind: P.Reject}}}}}
+	if err := c.Validate(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Compile(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"WRQvZY9FFJ9/9KQmXPCFnFn3Gb5Y4825+AmewJ/zdyM=", "yX5VCmDhHwhDS9E3Ayjm9z1DmiYwb9bO9tAIB5L6SwI="} {
+		q := Query{IP: netip.MustParseAddr("192.0.2.1"), Port: 80, Network: "tcp", PeerID: "phone", EndpointTag: "office", PeerPublicKey: key}
+		if q.Validate() != nil || m.Match(q, P.Action{Kind: P.Direct}, false).Rule != testID(1) {
+			t.Fatal("stable ID rule lost after key change")
+		}
+		q.EndpointTag = "other"
+		if m.Match(q, P.Action{Kind: P.Direct}, false).Rule != "" {
+			t.Fatal("identity leaked across endpoint tags")
+		}
+		q.EndpointTag = "office"
+		q.PeerID = "other"
+		if m.Match(q, P.Action{Kind: P.Direct}, false).Rule != "" {
+			t.Fatal("unrelated identity matched")
+		}
+	}
+	c.Route.Rules[0].Match.EndpointTags = nil
+	if c.Validate(nil, nil) == nil {
+		t.Fatal("unscoped peer ID accepted")
+	}
+}

@@ -123,6 +123,7 @@ func (m *Manager) registerFlow(parent context.Context, inbound identity.ID, c ne
 	s := &session{id: id, inbound: inbound, local: c, packetLocal: packet, cancel: cancel}
 	if peer, ok := wireguardendpoint.PeerIdentity(ctx); ok {
 		s.endpointTag = peer.EndpointTag
+		s.peerID = peer.PeerID
 		s.peerPublicKey = peer.PeerPublicKey
 	}
 	if c != nil {

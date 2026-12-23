@@ -12,6 +12,9 @@ import (
 )
 
 func wireGuardCLI(ctx context.Context, args []string, out, errOut io.Writer, deps Dependencies) int {
+	if len(args) > 0 && args[0] == "peer" {
+		return wireGuardPeerCLI(ctx, args[1:], out, errOut, deps)
+	}
 	bad := func() int {
 		return failure(errOut, identity.Err(identity.Invalid, "invalid WireGuard command arguments"))
 	}
@@ -30,6 +33,10 @@ func wireGuardCLI(ctx context.Context, args []string, out, errOut io.Writer, dep
 	cfg := fs.String("config", "", "bootstrap file")
 	file := fs.String("file", "", "WireGuard endpoint JSON")
 	tag := fs.String("tag", "", "endpoint tag")
+	var confirm string
+	if args[0] == "rotate-server" {
+		fs.StringVar(&confirm, "confirm-all-peers", "", "repeat endpoint tag to confirm all affected peers")
+	}
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 		return bad()
 	}
@@ -49,6 +56,28 @@ func wireGuardCLI(ctx context.Context, args []string, out, errOut io.Writer, dep
 	var result any
 	var err error
 	switch args[0] {
+	case "rotate-server":
+		if *file == "" || *tag == "" || confirm != *tag {
+			return bad()
+		}
+		commands, ok := service.(application.WireGuardServerRotation)
+		if !ok {
+			return bad()
+		}
+		raw, e := networkFile(*file)
+		if e != nil {
+			return failure(errOut, e)
+		}
+		defer clear(raw)
+		var change E.ServerRotation
+		if e = application.StrictClientJSON(raw, &change); e != nil {
+			return failure(errOut, e)
+		}
+		if change.ConfirmAllPeers != "" {
+			return bad()
+		}
+		change.ConfirmAllPeers = confirm
+		result, err = commands.RotateWireGuardServerKey(ctx, *tag, change)
 	case "validate", "create", "replace":
 		if *file == "" || *tag != "" {
 			return bad()
@@ -94,4 +123,87 @@ func wireGuardCLI(ctx context.Context, args []string, out, errOut io.Writer, dep
 		return failure(errOut, err)
 	}
 	return outputJSON(out, result)
+}
+
+func wireGuardPeerCLI(ctx context.Context, args []string, out, errOut io.Writer, deps Dependencies) int {
+	bad := func() int { return failure(errOut, identity.Err(identity.Invalid, "invalid WireGuard peer arguments")) }
+	if len(args) == 0 {
+		return bad()
+	}
+	fs := flag.NewFlagSet("wireguard peer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cfg := fs.String("config", "", "bootstrap file")
+	file := fs.String("file", "", "peer JSON")
+	tag := fs.String("tag", "", "endpoint tag")
+	id := fs.String("id", "", "peer ID")
+	rev := fs.Int64("revision", 0, "expected endpoint revision")
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *tag == "" || *rev < 0 {
+		return bad()
+	}
+	action := args[0]
+	read := false
+	switch action {
+	case "get", "status", "list":
+		read = true
+	case "add", "update", "rotate":
+	case "enable", "disable", "remove":
+	default:
+		return bad()
+	}
+	if (*id == "") != (action == "list" || action == "add") || *id != "" && !E.ValidPeerID(*id) {
+		return bad()
+	}
+	if (*file != "") != (action == "add" || action == "update" || action == "rotate") || read && *rev != 0 {
+		return bad()
+	}
+	service, ok := deps.Queries.(application.WireGuardCommands)
+	if !ok {
+		if *cfg == "" {
+			return bad()
+		}
+		config, err := readConfig(*cfg)
+		if err != nil {
+			return failure(errOut, err)
+		}
+		control := transport.UnixClient(config.API.UnixSocket)
+		defer control.Close()
+		service = control
+	}
+	if read {
+		status, err := service.WireGuardEndpointStatus(ctx, *tag)
+		if err != nil {
+			return failure(errOut, err)
+		}
+		view, err := status.PeerView(*id)
+		if err != nil {
+			return failure(errOut, err)
+		}
+		return outputJSON(out, view)
+	}
+	commands, ok := service.(application.WireGuardPeerCommands)
+	if !ok {
+		return failure(errOut, identity.Err(identity.NotImplemented, "WireGuard peer management unavailable"))
+	}
+	var change E.PeerChange
+	if *file != "" {
+		raw, err := networkFile(*file)
+		if err != nil {
+			return failure(errOut, err)
+		}
+		defer clear(raw)
+		if err = application.StrictClientJSON(raw, &change); err != nil {
+			return failure(errOut, err)
+		}
+	}
+	if *rev != 0 {
+		if change.ExpectedRevision != 0 && change.ExpectedRevision != identity.Revision(*rev) {
+			return bad()
+		}
+		change.ExpectedRevision = identity.Revision(*rev)
+	}
+	status, err := commands.ChangeWireGuardPeer(ctx, *tag, action, *id, change)
+	if err != nil {
+		return failure(errOut, err)
+	}
+	return outputJSON(out, status)
 }

@@ -81,7 +81,7 @@ func (c Config) Validate() error {
 	}
 	tags := map[string]bool{}
 	for _, endpoint := range c.WireGuardEndpoints {
-		if endpoint.Validate() != nil || tags[endpoint.Tag] {
+		if endpoint.Managed || endpoint.Validate() != nil || tags[endpoint.Tag] {
 			return identity.Err(identity.Invalid, "invalid WireGuard endpoints")
 		}
 		tags[endpoint.Tag] = true

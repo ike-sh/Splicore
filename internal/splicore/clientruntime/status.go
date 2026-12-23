@@ -24,6 +24,7 @@ type OutboundHealth struct {
 }
 type SessionView struct {
 	EndpointTag   string       `json:"endpoint_tag,omitempty"`
+	PeerID        string       `json:"peer_id,omitempty"`
 	PeerPublicKey string       `json:"peer_public_key,omitempty"`
 	AccountID     identity.ID  `json:"account_id,omitempty"`
 	ID            identity.ID  `json:"id"`
@@ -135,7 +136,7 @@ func (m *Manager) Status(state client.ProfileState, capabilities []ports.Outboun
 		out.Nodes = append(out.Nodes, v)
 	}
 	for _, s := range m.sessions {
-		out.Sessions = append(out.Sessions, SessionView{EndpointTag: s.endpointTag, PeerPublicKey: s.peerPublicKey, AccountID: s.account, ID: s.id, InboundID: s.inbound, OutboundID: s.outbound, NodeID: s.node, Kind: s.kind, Stats: s.stats.stats()})
+		out.Sessions = append(out.Sessions, SessionView{EndpointTag: s.endpointTag, PeerPublicKey: s.peerPublicKey, PeerID: s.peerID, AccountID: s.account, ID: s.id, InboundID: s.inbound, OutboundID: s.outbound, NodeID: s.node, Kind: s.kind, Stats: s.stats.stats()})
 	}
 	for id, c := range m.accountStats {
 		out.Accounts = append(out.Accounts, Observation{ID: id, Stats: c.stats()})

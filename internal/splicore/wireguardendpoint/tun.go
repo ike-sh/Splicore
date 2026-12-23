@@ -12,6 +12,7 @@ import (
 // memoryTUN is exclusively wired between an official Device and its own Core
 // IP stack. It has no public packet-injection API. Each direction is bounded.
 type memoryTUN struct {
+	managed   *peerRouter
 	mtu       int
 	decrypted chan []byte
 	plaintext chan []byte
@@ -37,8 +38,11 @@ func (t *memoryTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	if len(bufs) == 0 || len(sizes) == 0 || offset < 0 {
+	if len(bufs) == 0 || len(sizes) == 0 || offset < 0 || offset > len(bufs[0]) {
 		return 0, io.ErrShortBuffer
+	}
+	if t.managed != nil {
+		return t.managed.read(t.done, bufs[0][offset:], sizes)
 	}
 	select {
 	case <-t.done:
@@ -71,6 +75,10 @@ func (t *memoryTUN) Write(bufs [][]byte, offset int) (int, error) {
 		default:
 		}
 		packet := append([]byte(nil), b[offset:]...)
+		if t.managed != nil {
+			t.managed.deliver(packet)
+			continue
+		}
 		select {
 		case <-t.done:
 			return i, net.ErrClosed

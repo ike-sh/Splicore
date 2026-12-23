@@ -56,6 +56,12 @@ func (s *Service) CreateWireGuardEndpoint(ctx context.Context, config E.WireGuar
 	if err != nil {
 		return wireguardendpoint.Status{}, identity.Err(identity.Unavailable, "WireGuard endpoint unavailable")
 	}
+	if config.Managed {
+		if err = s.persistWireGuard(ctx)(endpoint.ManagedState()); err != nil {
+			_ = endpoint.Close()
+			return wireguardendpoint.Status{}, err
+		}
+	}
 	s.endpointMu.Lock()
 	if s.endpoints == nil {
 		s.endpoints = map[string]*wireguardendpoint.Endpoint{}
@@ -76,6 +82,9 @@ func (s *Service) ReplaceWireGuardEndpoint(ctx context.Context, config E.WireGua
 	old, err := s.wireGuardEndpoint(config.Tag)
 	if err != nil {
 		return wireguardendpoint.Status{}, err
+	}
+	if config.Managed || old.Managed() {
+		return old.Status(), identity.Err(identity.Invalid, "use managed WireGuard peer operations")
 	}
 	if err = old.Close(); err != nil {
 		return old.Status(), err
@@ -129,6 +138,15 @@ func (s *Service) StartWireGuardEndpoint(ctx context.Context, tag string) (wireg
 	if err != nil {
 		return wireguardendpoint.Status{}, err
 	}
+	if e.Managed() {
+		s.endpointOperation.Lock()
+		defer s.endpointOperation.Unlock()
+		err = e.SetManagedRunning(ctx, true, s.persistWireGuard(ctx))
+		if err != nil {
+			return e.Status(), wireGuardStartError(err, "managed WireGuard start failed")
+		}
+		return e.Status(), nil
+	}
 	if err = e.Start(ctx); err != nil {
 		return e.Status(), wireGuardStartError(err, "WireGuard endpoint could not start")
 	}
@@ -166,14 +184,18 @@ func (s *Service) WireGuardEndpoints(_ context.Context) ([]wireguardendpoint.Sta
 	return out, nil
 }
 
-func (s *Service) CloseWireGuardEndpoint(_ context.Context, tag string) (wireguardendpoint.Status, error) {
+func (s *Service) CloseWireGuardEndpoint(ctx context.Context, tag string) (wireguardendpoint.Status, error) {
 	s.endpointOperation.Lock()
 	defer s.endpointOperation.Unlock()
 	e, err := s.wireGuardEndpoint(tag)
 	if err != nil {
 		return wireguardendpoint.Status{}, err
 	}
-	err = e.Close()
+	if e.Managed() {
+		err = e.SetManagedRunning(ctx, false, s.persistWireGuard(ctx))
+	} else {
+		err = e.Close()
+	}
 	return e.Status(), err
 }
 

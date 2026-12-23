@@ -143,6 +143,20 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
     if hosted:
         required.add('internal/splicore/streamtransport/hysteria/' + SYMLINK_TEST)
         if target == 'linux-amd64':
+            required.update({
+                'internal/splicore/domain/endpoint/TestManagedWireGuardPeerValidation',
+                'internal/splicore/networkruntime/TestManagedWireGuardPeerRuleSurvivesRotation',
+                'internal/splicore/storage/sqlite/TestManagedWireGuardVaultAndWitness',
+            })
+            if profile != 'default':
+                required.update({
+                    'internal/splicore/cli/TestManagedWireGuardControlAndRecovery',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardTenLivePeers',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardEmptyAndConcurrent',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardUnverifiedCommitStopsAdmission',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardReassignmentAndPolicy',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardIndependentPeer',
+                })
             # A passing parent can hide a skipped official peer or address family.
             for peer in ('Official_false', 'Official_true'):
                 base = 'internal/splicore/engine/native/TestSnellV5'

@@ -17,6 +17,7 @@ import (
 
 	"github.com/ike-sh/Splicore/internal/splicore/domain/access"
 	E "github.com/ike-sh/Splicore/internal/splicore/domain/endpoint"
+	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
 	"github.com/ike-sh/Splicore/internal/splicore/engine/clientio"
 	"github.com/ike-sh/Splicore/internal/splicore/nativetun"
 	"github.com/ike-sh/Splicore/internal/splicore/underlay"
@@ -24,6 +25,7 @@ import (
 )
 
 type Identity struct {
+	PeerID        string `json:"peer_id,omitempty"`
 	EndpointTag   string `json:"endpoint_tag"`
 	PeerPublicKey string `json:"peer_public_key"`
 }
@@ -55,6 +57,10 @@ type route struct {
 	publicKey string
 }
 type Endpoint struct {
+	managed       *peerRouter
+	revision      identity.Revision
+	wantActive    bool
+	resolved      map[string]E.WireGuardPeer
 	operation     sync.Mutex
 	pending       *clientio.Owner
 	config        E.WireGuard
@@ -76,20 +82,27 @@ type Endpoint struct {
 }
 
 func New(parent context.Context, config E.WireGuard, options Options) (*Endpoint, error) {
-	if err := config.Validate(); err != nil {
+	config, err := config.PrepareManaged(time.Now())
+	if err != nil {
 		return nil, err
 	}
 	if (!nativetun.Included && config.RequestedBackend() == E.Userspace) || options.Dispatcher == nil || options.Underlay == nil {
 		return nil, nativetun.ErrUnavailable
 	}
 	ctx, cancel := context.WithCancel(parent)
-	e := &Endpoint{config: config.Clone(), options: options, ctx: ctx, cancel: cancel, done: make(chan struct{}), state: Created, pending: clientio.New(), backendStatus: BackendStatus{Requested: config.RequestedBackend(), PeerCount: len(config.Peers)}}
+	e := &Endpoint{config: config, options: options, ctx: ctx, cancel: cancel, done: make(chan struct{}), state: Created, pending: clientio.New(), backendStatus: BackendStatus{Requested: config.RequestedBackend(), PeerCount: len(config.Peers)}}
 	for _, raw := range config.Addresses {
 		e.addresses = append(e.addresses, netip.MustParsePrefix(raw).Addr())
 	}
-	for _, peer := range config.Peers {
-		for _, raw := range peer.AllowedIPs {
-			e.routes = append(e.routes, route{netip.MustParsePrefix(raw).Masked(), peer.PublicKey})
+	if config.Managed {
+		e.managed = newPeerRouter()
+		e.revision = 1
+		e.backendStatus.PeerCount = len(config.ActivePeers())
+	} else {
+		for _, peer := range config.Peers {
+			for _, raw := range peer.AllowedIPs {
+				e.routes = append(e.routes, route{netip.MustParsePrefix(raw).Masked(), peer.PublicKey})
+			}
 		}
 	}
 	go e.shutdown()
@@ -102,7 +115,11 @@ func (e *Endpoint) Start(ctx context.Context) error {
 		e.operation.Unlock()
 		return errors.New("WireGuard endpoint already started or closed")
 	}
+	e.wantActive = true
 	err := e.startLocked(ctx)
+	if e.managed != nil {
+		e.managed.admitted.Store(err == nil && e.state == Active)
+	}
 	e.operation.Unlock()
 	if err != nil {
 		_ = e.Close()
@@ -114,21 +131,23 @@ func (e *Endpoint) startLocked(ctx context.Context) error {
 	if e.state != Created || e.ctx.Err() != nil {
 		return net.ErrClosed
 	}
+	if e.managed != nil && len(e.config.ActivePeers()) == 0 {
+		return ctx.Err()
+	}
 	e.state = Starting
 	request, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(e.ctx, cancel)
 	defer func() { stop(); cancel() }()
 	resolved := e.config.Clone()
+	if e.managed != nil {
+		resolved.Peers = resolved.ActivePeers()
+	}
 	for i, peer := range resolved.Peers {
-		if peer.Endpoint == "" {
-			continue
-		}
-		host, port, _ := E.SplitEndpoint(peer.Endpoint)
-		ips, err := e.resolveWith(request, host, e.options.LookupEndpoint)
+		p, err := e.resolvePeer(request, peer)
 		if err != nil {
 			return err
 		}
-		resolved.Peers[i].Endpoint = netip.AddrPortFrom(ips[0], port).String()
+		resolved.Peers[i] = p
 	}
 	e.backendStatus = BackendStatus{Requested: e.config.RequestedBackend(), PeerCount: len(resolved.Peers)}
 	if e.config.RequestedBackend() != E.Userspace {
@@ -186,24 +205,7 @@ func (e *Endpoint) startUserspace(request context.Context, config E.WireGuard) e
 	key := config.PrivateKey.Reveal()
 	fmt.Fprintf(&configuration, "private_key=%s\nlisten_port=%d\nreplace_peers=true\n", hex.EncodeToString(key[:]), config.ListenPort)
 	for _, peer := range config.Peers {
-		public, _ := E.DecodeKey(peer.PublicKey)
-		fmt.Fprintf(&configuration, "public_key=%s\nreplace_allowed_ips=true\n", hex.EncodeToString(public[:]))
-		if peer.PreSharedKey.Present() {
-			psk := peer.PreSharedKey.Reveal()
-			fmt.Fprintf(&configuration, "preshared_key=%s\n", hex.EncodeToString(psk[:]))
-		}
-		if peer.Endpoint != "" {
-			host, port, _ := E.SplitEndpoint(peer.Endpoint)
-			ips, err := e.resolveWith(request, host, e.options.LookupEndpoint)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(&configuration, "endpoint=%s\n", netip.AddrPortFrom(ips[0], port))
-		}
-		fmt.Fprintf(&configuration, "persistent_keepalive_interval=%d\n", peer.PersistentKeepaliveInterval)
-		for _, allowed := range peer.AllowedIPs {
-			fmt.Fprintf(&configuration, "allowed_ip=%s\n", netip.MustParsePrefix(allowed).Masked())
-		}
+		writePeer(&configuration, peer)
 	}
 	if err := request.Err(); err != nil {
 		return err
@@ -213,6 +215,7 @@ func (e *Endpoint) startUserspace(request context.Context, config E.WireGuard) e
 		return err
 	}
 	e.tun = newMemoryTUN(e.config.InnerMTU())
+	e.tun.managed = e.managed
 	e.bind = &udpBind{protected: protected, ctx: e.ctx}
 	// Upstream UAPI errors and debug messages can contain configuration material.
 	// Keep this logger silent and expose only the typed operational status below.
@@ -221,12 +224,29 @@ func (e *Endpoint) startUserspace(request context.Context, config E.WireGuard) e
 	if err = e.device.IpcSet(configuration.String()); err != nil {
 		return errors.New("WireGuard engine configuration rejected")
 	}
-	e.stack, err = nativetun.New(e.ctx, stackDevice{e.tun}, nativetun.Options{MTU: uint32(e.config.InnerMTU()), Addresses: e.addresses, Dispatcher: authenticatedDispatcher{e}})
-	if err != nil {
-		return err
-	}
-	if err = e.stack.Start(); err != nil {
-		return err
+	if e.managed != nil {
+		e.resolved = make(map[string]E.WireGuardPeer)
+		links := make(map[string]*peerLink)
+		for _, peer := range config.Peers {
+			l, err := e.prepareLink(peer)
+			if err != nil {
+				for _, prev := range links {
+					_ = prev.close()
+				}
+				return err
+			}
+			links[peer.ID] = l
+			e.resolved[peer.ID] = peer
+		}
+		e.managed.publish(links)
+	} else {
+		e.stack, err = nativetun.New(e.ctx, stackDevice{e.tun}, nativetun.Options{MTU: uint32(e.config.InnerMTU()), Addresses: e.addresses, Dispatcher: authenticatedDispatcher{e}})
+		if err != nil {
+			return err
+		}
+		if err = e.stack.Start(); err != nil {
+			return err
+		}
 	}
 	if err = e.device.Up(); err != nil {
 		return errors.New("WireGuard UDP bind unavailable")
@@ -253,6 +273,15 @@ func (e *Endpoint) shutdown() {
 
 func (e *Endpoint) closeUserspace() error {
 	var err error
+	if e.managed != nil {
+		e.managed.admitted.Store(false)
+		links := e.managed.table.Load().links
+		e.managed.publish(nil)
+		for _, link := range links {
+			err = errors.Join(err, link.close())
+		}
+		e.resolved = nil
+	}
 	if e.stack != nil {
 		err = errors.Join(err, e.stack.Close())
 	}
@@ -269,6 +298,8 @@ func (e *Endpoint) closeUserspace() error {
 		err = errors.Join(err, e.bind.Close())
 	}
 	e.stack = nil
+	e.tun = nil
+	e.bind = nil
 	return err
 }
 func (e *Endpoint) Close() error                        { e.cancel(); <-e.done; return e.err }
@@ -316,10 +347,16 @@ func (e *Endpoint) resolveWith(ctx context.Context, host string, lookup func(con
 }
 
 // peerFor is used only behind the official authenticated TUN ingress, or for
-// outbound route selection. This table is immutable for the entire Device
-// lifetime and exactly mirrors its AllowedIPs. The engine has already proved
+// outbound route selection. Managed routes use immutable snapshots. Static endpoints
+// keep the same routes throughout the device lifetime. The engine has already proved
 // that its cryptographic peer equals the source's longest-prefix owner.
 func (e *Endpoint) peerFor(ip netip.Addr) (string, bool) {
+	if e.managed != nil {
+		if l := e.managed.lookup(ip); l != nil {
+			return l.peer.PublicKey, true
+		}
+		return "", false
+	}
 	best := -1
 	key := ""
 	for _, r := range e.routes {
@@ -384,6 +421,13 @@ func (e *Endpoint) DialContext(ctx context.Context, target access.Endpoint) (net
 	if err != nil {
 		return nil, err
 	}
+	if e.managed != nil {
+		l := e.managed.lookup(remote.Addr())
+		if l == nil {
+			return nil, net.ErrClosed
+		}
+		return l.stack.DialTCP(ctx, local, remote)
+	}
 	return stack.DialTCP(ctx, local, remote)
 }
 
@@ -398,15 +442,29 @@ func (e *Endpoint) ListenPacket(ctx context.Context, target access.Endpoint) (ne
 	if err != nil {
 		return nil, err
 	}
-	_, local, err := e.target(ctx, target)
+	remote, local, err := e.target(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	packet, err := stack.ListenUDP(ctx, local)
+	var packet net.PacketConn
+	var link *peerLink
+	if e.managed != nil {
+		link = e.managed.lookup(remote.Addr())
+		if link == nil {
+			return nil, net.ErrClosed
+		}
+		packet, err = link.stack.ListenUDP(ctx, local)
+	} else {
+		packet, err = stack.ListenUDP(ctx, local)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return newRoutedPacket(packet, e, local)
+	p, err := newOwnedPacket(packet, e, local, link)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // Keep resolver diagnostics out of status/errors while preserving error identity.
@@ -427,7 +485,7 @@ func (d authenticatedDispatcher) identity(ctx context.Context, source netip.Addr
 	if !ok {
 		return ctx, false
 	}
-	return context.WithValue(ctx, identityKey{}, Identity{d.endpoint.config.Tag, key}), true
+	return context.WithValue(ctx, identityKey{}, Identity{EndpointTag: d.endpoint.config.Tag, PeerPublicKey: key}), true
 }
 
 func (d authenticatedDispatcher) TCP(ctx context.Context, c net.Conn, source, destination netip.AddrPort) {
@@ -449,16 +507,25 @@ func (d authenticatedDispatcher) UDP(ctx context.Context, c net.Conn, source, de
 }
 
 type PeerStatus struct {
-	PublicKey          string    `json:"public_key"`
-	ConfiguredEndpoint string    `json:"configured_endpoint,omitempty"`
-	CurrentEndpoint    string    `json:"current_endpoint,omitempty"`
-	LastHandshake      time.Time `json:"last_handshake,omitzero"`
-	RXBytes            uint64    `json:"rx_bytes"`
-	TXBytes            uint64    `json:"tx_bytes"`
-	Keepalive          int       `json:"persistent_keepalive_interval"`
-	AllowedIPs         []string  `json:"allowed_ips"`
+	ID                 string        `json:"id,omitempty"`
+	Name               string        `json:"name,omitempty"`
+	Enabled            bool          `json:"enabled"`
+	CreatedAt          time.Time     `json:"created_at,omitzero"`
+	Policy             *E.PeerPolicy `json:"policy,omitempty"`
+	HasPSK             bool          `json:"has_psk"`
+	PublicKey          string        `json:"public_key"`
+	ConfiguredEndpoint string        `json:"configured_endpoint,omitempty"`
+	CurrentEndpoint    string        `json:"current_endpoint,omitempty"`
+	LastHandshake      time.Time     `json:"last_handshake,omitzero"`
+	RXBytes            uint64        `json:"rx_bytes"`
+	TXBytes            uint64        `json:"tx_bytes"`
+	Keepalive          int           `json:"persistent_keepalive_interval"`
+	AllowedIPs         []string      `json:"allowed_ips"`
 }
 type Status struct {
+	Managed        bool              `json:"managed,omitempty"`
+	Revision       identity.Revision `json:"revision,omitempty"`
+	StartRequested bool              `json:"start_requested,omitempty"`
 	BackendStatus
 	Tag           string       `json:"tag"`
 	State         State        `json:"state"`
@@ -473,9 +540,9 @@ type Status struct {
 func (e *Endpoint) Status() Status {
 	e.operation.Lock()
 	defer e.operation.Unlock()
-	status := Status{BackendStatus: e.backendStatus, Tag: e.config.Tag, State: e.state, Addresses: append([]string(nil), e.config.Addresses...), MTU: e.config.InnerMTU(), ListenPort: e.config.ListenPort, Peers: make([]PeerStatus, len(e.config.Peers))}
-	for i, p := range e.config.Peers {
-		status.Peers[i] = PeerStatus{PublicKey: p.PublicKey, ConfiguredEndpoint: p.Endpoint, Keepalive: p.PersistentKeepaliveInterval, AllowedIPs: append([]string(nil), p.AllowedIPs...)}
+	status := Status{Managed: e.managed != nil, Revision: e.revision, StartRequested: e.managed != nil && e.wantActive, BackendStatus: e.backendStatus, Tag: e.config.Tag, State: e.state, Addresses: append([]string(nil), e.config.Addresses...), MTU: e.config.InnerMTU(), ListenPort: e.config.ListenPort, Peers: make([]PeerStatus, len(e.config.Peers))}
+	for i, p := range e.config.Clone().Peers {
+		status.Peers[i] = PeerStatus{ID: p.ID, Name: p.Name, Enabled: p.IsEnabled(), CreatedAt: p.CreatedAt, Policy: p.Policy, HasPSK: p.PreSharedKey.Present(), PublicKey: p.PublicKey, ConfiguredEndpoint: p.Endpoint, Keepalive: p.PersistentKeepaliveInterval, AllowedIPs: p.AllowedIPs}
 	}
 	if e.backend != nil && e.state != Closed {
 		e.backend.Status(&status)
@@ -494,6 +561,12 @@ func (e *Endpoint) userspaceStatus(status *Status) {
 	}
 	if e.tun != nil {
 		status.QueuedPackets = len(e.tun.decrypted) + len(e.tun.plaintext)
+		if e.managed != nil {
+			status.QueuedPackets += len(e.managed.outgoing)
+			for _, link := range e.managed.table.Load().links {
+				status.QueuedPackets += len(link.device.decrypted)
+			}
+		}
 	}
 	if e.device == nil || e.state == Closed {
 		return

@@ -99,6 +99,17 @@ class CommandTests(unittest.TestCase):
             self.assertIn(required, pol['required_passed'])
             self.assertEqual(ids[P.PREFIX+required], 'pass')
 
+    def test_managed_wireguard_requires_the_independent_peer_and_ten_live_connections(self):
+        package = 'internal/splicore/wireguardendpoint/TestManagedWireGuard'
+        for stage in ('full-test', 'race'):
+            for leaf in ('IndependentPeer', 'TenLivePeers', 'ReassignmentAndPolicy'):
+                ids, pol = outcomes(LINUX, stage)
+                name = package + leaf
+                self.assertIn(name, pol['required_passed'])
+                ids[P.PREFIX + name] = 'skip'
+                with self.subTest(stage=stage, name=name), self.assertRaisesRegex(RuntimeError, 'required behaviors'):
+                    self.verify(receipt(stage, LINUX, ids, pol), stage, LINUX)
+
     def test_snell_v5_endpoint_controls_and_healthy_flows_are_mandatory(self):
         base = 'internal/splicore/engine/native/TestSnellV5'
         for stage in ('default-test', 'full-test', 'race'):
