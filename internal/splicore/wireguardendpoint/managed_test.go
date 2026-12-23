@@ -85,6 +85,29 @@ func (p livePeer) check(t *testing.T, seq int) {
 		t.Fatal(seq, "UDP reply", err)
 	}
 }
+
+func (original livePeer) checkRevoked(t *testing.T) {
+	t.Helper()
+	if err := original.p.SetDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := original.p.WriteTo([]byte("stale"), original.addr); err != nil {
+		t.Fatal(err)
+	}
+	var timeout net.Error
+	if n, _, err := original.p.ReadFrom(make([]byte, 64)); n != 0 || !errors.As(err, &timeout) || !timeout.Timeout() {
+		t.Fatal("revoked UDP access", n, err)
+	}
+	if err := original.c.SetDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := original.c.Write([]byte("stale")); err == nil {
+		if n, err := original.c.Read(make([]byte, 64)); n != 0 || err == nil {
+			t.Fatal("revoked TCP access", n, err)
+		}
+	}
+}
+
 func TestManagedWireGuardTenLivePeers(t *testing.T) {
 	sk, pk := testKeys(t)
 	config := E.WireGuard{Tag: "managed", Managed: true, PrivateKey: sk, Addresses: []string{"10.66.0.1/32"}}
@@ -94,14 +117,15 @@ func TestManagedWireGuardTenLivePeers(t *testing.T) {
 		keys = append(keys, key)
 		config.Peers = append(config.Peers, E.WireGuardPeer{ID: fmt.Sprintf("peer-%d", i), PublicKey: pub, AllowedIPs: []string{fmt.Sprintf("10.66.0.%d/32", i+2)}})
 	}
+	config.Peers[9].PreSharedKey, _ = testKeys(t)
 	extra := config.Peers[10]
 	config.Peers = config.Peers[:10]
 	server := managedTestStart(t, config)
 	port := server.Status().ListenPort
 	dev := server.device
 	var live []livePeer
-	dial := func(i int, k E.Secret) livePeer {
-		client := managedTestStart(t, E.WireGuard{Tag: "client", PrivateKey: k, Addresses: []string{fmt.Sprintf("10.66.0.%d/32", i+2)}, Peers: []E.WireGuardPeer{{PublicKey: pk, Endpoint: net.JoinHostPort("127.0.0.1", itoa(port)), AllowedIPs: []string{"10.66.0.1/32"}}}})
+	dial := func(i int, k, psk E.Secret) livePeer {
+		client := managedTestStart(t, E.WireGuard{Tag: "client", PrivateKey: k, Addresses: []string{fmt.Sprintf("10.66.0.%d/32", i+2)}, Peers: []E.WireGuardPeer{{PublicKey: pk, PreSharedKey: psk, Endpoint: net.JoinHostPort("127.0.0.1", itoa(port)), AllowedIPs: []string{"10.66.0.1/32"}}}})
 		defer func() {
 			if t.Failed() {
 				status := server.Status()
@@ -115,7 +139,7 @@ func TestManagedWireGuardTenLivePeers(t *testing.T) {
 		return connectManaged(t, client)
 	}
 	for i := range 10 {
-		live = append(live, dial(i, keys[i]))
+		live = append(live, dial(i, keys[i], config.Peers[i].PreSharedKey))
 	}
 	check := func(round int) {
 		t.Helper()
@@ -146,7 +170,7 @@ func TestManagedWireGuardTenLivePeers(t *testing.T) {
 	transferUDP(t, server, "10.66.0.2", 128)
 	transferTCP(t, server, "10.66.0.2")
 	change("add", "", E.PeerChange{ID: extra.ID, PublicKey: extra.PublicKey, AllowedIPs: extra.AllowedIPs})
-	eleventh := dial(10, keys[10])
+	eleventh := dial(10, keys[10], extra.PreSharedKey)
 	eleventh.check(t, 11)
 	check(1)
 	sentinel := errors.New("commit failed")
@@ -168,12 +192,16 @@ func TestManagedWireGuardTenLivePeers(t *testing.T) {
 	default:
 		t.Fatal("old IP stack still open")
 	}
+	eleventh.checkRevoked(t)
 	check(3)
 	change("enable", extra.ID, E.PeerChange{})
+	reenabled := dial(10, keys[10], extra.PreSharedKey)
+	reenabled.check(t, 41)
 	check(4)
 	newKey, newPub := testKeys(t)
 	change("rotate", extra.ID, E.PeerChange{PublicKey: newPub})
-	rotated := dial(10, newKey)
+	reenabled.checkRevoked(t)
+	rotated := dial(10, newKey, extra.PreSharedKey)
 	rotated.check(t, 51)
 	if s := server.Status().Peers[10]; s.ID != extra.ID || s.CreatedAt != before.Peers[10].CreatedAt || s.PublicKey != newPub {
 		t.Fatal("identity changed during key rotation")
@@ -189,10 +217,22 @@ func TestManagedWireGuardTenLivePeers(t *testing.T) {
 	check(6)
 	change("remove", extra.ID, E.PeerChange{})
 	check(7)
+	// Changing just the PSK must revoke the negotiated session immediately.
+	// Reuse the same client key and address for the new handshake.
+	beforePSK := server.Status().Peers[9]
+	newPSK, _ := testKeys(t)
+	change("rotate", "peer-9", E.PeerChange{PreSharedKey: &newPSK})
+	live[9].checkRevoked(t)
+	live[9] = dial(9, keys[9], newPSK)
+	check(8)
+	if s := server.Status().Peers[9]; s.ID != beforePSK.ID || s.PublicKey != beforePSK.PublicKey || s.CreatedAt != beforePSK.CreatedAt {
+		t.Fatal("identity changed during PSK rotation")
+	}
 	// Removing one of the original ten must leave the other nine intact.
 	change("remove", "peer-9", E.PeerChange{})
+	live[9].checkRevoked(t)
 	live = live[:9]
-	check(8)
+	check(9)
 	transferUDP(t, server, "10.66.0.2", 128)
 	transferTCP(t, server, "10.66.0.2")
 }
@@ -259,24 +299,7 @@ func TestManagedWireGuardReassignmentAndPolicy(t *testing.T) {
 	fresh := dial(second, "10.66.0.2", "fd66::2")
 	connectManaged(t, fresh).check(t, 2)
 	transferTCP(t, fresh, "fd66::1")
-	if err := original.p.SetDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := original.p.WriteTo([]byte("stale"), original.addr); err != nil {
-		t.Fatal(err)
-	}
-	var timeout net.Error
-	if n, _, err := original.p.ReadFrom(make([]byte, 64)); n != 0 || !errors.As(err, &timeout) || !timeout.Timeout() {
-		t.Fatal("revoked UDP access", n, err)
-	}
-	if err := original.c.SetDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := original.c.Write([]byte("stale")); err == nil {
-		if n, err := original.c.Read(make([]byte, 64)); n != 0 || err == nil {
-			t.Fatal("revoked TCP access", n, err)
-		}
-	}
+	original.checkRevoked(t)
 	unaffected.check(t, 3)
 	policy := &E.PeerPolicy{PublicOnly: true, Deny: []string{"8.8.8.8/32"}, Allow: []string{"8.0.0.0/8", "2606:4700::/32"}}
 	if _, err := server.ChangePeer(t.Context(), "update", "new", E.PeerChange{Policy: policy}, nil); err != nil {
