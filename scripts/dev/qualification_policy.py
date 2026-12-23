@@ -152,6 +152,7 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
                 required.update({
                     'internal/splicore/cli/TestManagedWireGuardControlAndRecovery',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardTenLivePeers',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardCommitIsolation',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardEmptyAndConcurrent',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardUnverifiedCommitStopsAdmission',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardReassignmentAndPolicy',

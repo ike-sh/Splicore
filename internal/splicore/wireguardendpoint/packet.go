@@ -185,11 +185,11 @@ func (p *routedPacket) WriteTo(b []byte, address net.Addr) (n int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	target, local, err := p.endpoint.target(w.ctx, access.Endpoint{Host: host, Port: port})
+	target, local, link, err := p.endpoint.target(w.ctx, access.Endpoint{Host: host, Port: port})
 	if err != nil {
 		return 0, err
 	}
-	if p.link != nil && p.endpoint.managed.lookup(target.Addr()) != p.link {
+	if link != p.link {
 		return 0, net.ErrClosed
 	}
 	if local != p.local {

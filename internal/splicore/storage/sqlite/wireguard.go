@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	E "github.com/ike-sh/Splicore/internal/splicore/domain/endpoint"
@@ -49,6 +51,27 @@ func (w *writer) SaveManagedWireGuard(s E.ManagedState) error {
 	if err := w.tx.QueryRowContext(w.ctx, "SELECT id FROM nodes").Scan(&node); err != nil {
 		return storageError(err)
 	}
+	key := wgPrefix + s.Config.Tag
+	// The global transaction revision protects all writers, but is read
+	// independently of the in-memory peer snapshot. Check the endpoint's
+	// own revision in this same transaction before replacing its ciphertext.
+	if s.Revision > 1 {
+		var value string
+		err := w.tx.QueryRowContext(w.ctx, "SELECT value FROM metadata WHERE key=?", key).Scan(&value)
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity.Err(identity.Conflict, "WireGuard endpoint missing")
+		}
+		if err != nil {
+			return storageError(err)
+		}
+		current, err := openManagedWireGuard(c, node, key, value)
+		if err != nil {
+			return err
+		}
+		if current.Revision != s.Revision-1 {
+			return identity.RevisionConflict(current.Revision)
+		}
+	}
 	raw, err := E.EncodeWireGuardInput(s.Config)
 	if err != nil {
 		return identity.Err(identity.Invalid, "invalid WireGuard configuration")
@@ -59,7 +82,6 @@ func (w *writer) SaveManagedWireGuard(s E.ManagedState) error {
 		return identity.Err(identity.Invalid, "managed WireGuard document exceeds limit")
 	}
 	defer clear(plain)
-	key := wgPrefix + s.Config.Tag
 	sealed, err := c.Seal(plain, wgAAD(c, node, key))
 	if err != nil {
 		return identity.Err(identity.Unavailable, "WireGuard vault write failed")
@@ -101,31 +123,42 @@ func (s *Store) ManagedWireGuardEndpoints(ctx context.Context) ([]E.ManagedState
 		if err := rows.Scan(&key, &value); err != nil {
 			return nil, storageError(err)
 		}
-		bad := identity.Err(identity.Corrupt, "invalid encrypted WireGuard state")
-		if len(result) >= 64 || len(value) > base64.StdEncoding.EncodedLen(wgLimit+128) {
-			return nil, bad
+		if len(result) >= 64 {
+			return nil, identity.Err(identity.Corrupt, "too many managed WireGuard endpoints")
 		}
-		sealed, err := base64.StdEncoding.Strict().DecodeString(value)
+		state, err := openManagedWireGuard(c, node, key, value)
 		if err != nil {
-			return nil, bad
-		}
-		raw, err := c.Open(sealed, wgAAD(c, node, key))
-		if err != nil {
-			return nil, bad
-		}
-		var envelope storedWireGuard
-		err = jsonstrict.DecodeLimit(raw, &envelope, wgLimit)
-		clear(raw)
-		if err != nil {
-			return nil, bad
-		}
-		state := E.ManagedState{Revision: envelope.Revision, StartRequested: envelope.StartRequested}
-		err = jsonstrict.DecodeLimit(envelope.Config, &state.Config, wgLimit)
-		clear(envelope.Config)
-		if err != nil || !validWireGuard(state) || state.Config.Tag != strings.TrimPrefix(key, wgPrefix) {
-			return nil, bad
+			return nil, err
 		}
 		result = append(result, state)
 	}
 	return result, storageError(rows.Err())
+}
+
+func openManagedWireGuard(c ports.Cipher, node identity.ID, key, value string) (E.ManagedState, error) {
+	bad := identity.Err(identity.Corrupt, "invalid encrypted WireGuard state")
+	if len(value) > base64.StdEncoding.EncodedLen(wgLimit+128) {
+		return E.ManagedState{}, bad
+	}
+	sealed, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil {
+		return E.ManagedState{}, bad
+	}
+	raw, err := c.Open(sealed, wgAAD(c, node, key))
+	if err != nil {
+		return E.ManagedState{}, bad
+	}
+	var envelope storedWireGuard
+	err = jsonstrict.DecodeLimit(raw, &envelope, wgLimit)
+	clear(raw)
+	if err != nil {
+		return E.ManagedState{}, bad
+	}
+	state := E.ManagedState{Revision: envelope.Revision, StartRequested: envelope.StartRequested}
+	err = jsonstrict.DecodeLimit(envelope.Config, &state.Config, wgLimit)
+	clear(envelope.Config)
+	if err != nil || !validWireGuard(state) || state.Config.Tag != strings.TrimPrefix(key, wgPrefix) {
+		return E.ManagedState{}, bad
+	}
+	return state, nil
 }

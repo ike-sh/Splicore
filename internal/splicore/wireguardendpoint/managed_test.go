@@ -396,3 +396,82 @@ func TestManagedWireGuardUnverifiedCommitStopsAdmission(t *testing.T) {
 		t.Fatal("unverified endpoint retained resources")
 	}
 }
+
+// Withdraw a route while saving its replacement. Neither prefix may become an
+// ordinary outbound destination, even when the write is rolled back.
+func TestManagedWireGuardCommitIsolation(t *testing.T) {
+	private, _ := testKeys(t)
+	_, first := testKeys(t)
+	_, second := testKeys(t)
+	disabled := false
+	server := managedTestStart(t, E.WireGuard{Tag: "managed", Managed: true, PrivateKey: private, Addresses: []string{"10.66.0.1/32", "fd66::1/128"}, Peers: []E.WireGuardPeer{
+		{ID: "one", PublicKey: first, AllowedIPs: []string{"10.66.0.2/32"}},
+		{ID: "two", PublicKey: second, Enabled: &disabled, AllowedIPs: []string{"10.67.0.0/24", "fd67::/64"}},
+	}})
+	source := netip.MustParseAddrPort("10.66.0.2:30123")
+	one := server.managed.lookup(source.Addr())
+	check := func(dst string, want bool) {
+		t.Helper()
+		_, ok := one.admit(t.Context(), source, netip.AddrPortFrom(netip.MustParseAddr(dst), 443))
+		if ok != want {
+			t.Errorf("admission to %s = %t, want %t", dst, ok, want)
+		}
+	}
+	old := netip.MustParseAddr("10.67.0.2")
+	check("10.67.0.2", false)
+	check("fd67::2", false)
+	if server.managed.lookup(old) != nil {
+		t.Fatal("disabled peer has an active route")
+	}
+	if _, err := server.ChangePeer(t.Context(), "enable", "two", E.PeerChange{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := server.managed.lookup(old)
+	if before == nil {
+		t.Fatal("missing enabled route")
+	}
+	rev := server.Status().Revision
+	abort := errors.New("abort")
+	_, err := server.ChangePeer(t.Context(), "update", "two", E.PeerChange{AllowedIPs: []string{"10.68.0.0/24", "fd68::/64"}}, func(ManagedState) error {
+		check("10.67.0.2", false)
+		check("fd67::2", false)
+		check("10.68.0.2", false)
+		check("fd68::2", false)
+		check("10.69.0.2", true)
+		if server.managed.lookup(old) != nil || server.managed.lookup(netip.MustParseAddr("10.68.0.2")) != nil {
+			t.Error("in-flight peer became routable")
+		}
+		// A dispatcher can dial back through this endpoint. Retirement joins
+		// dispatchers while holding the mutation lock, so dials cannot take it.
+		result := make(chan error, 1)
+		go func() {
+			packet, err := server.ListenPacket(t.Context(), access.Endpoint{Host: "10.66.0.2", Port: 5100})
+			if err == nil {
+				err = packet.Close()
+			}
+			result <- err
+		}()
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Error("unaffected peer dial", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("unrelated peer blocked behind commit")
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) || server.Status().Revision != rev || server.managed.lookup(old) != before {
+		t.Fatal("failed update changed the active generation", err)
+	}
+	check("10.67.0.2", false)
+	check("10.68.0.2", true)
+	if _, err = server.ChangePeer(t.Context(), "disable", "two", E.PeerChange{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("10.67.0.2", false)
+	if _, err = server.ChangePeer(t.Context(), "remove", "two", E.PeerChange{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("10.67.0.2", true)
+}

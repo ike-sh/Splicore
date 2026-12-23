@@ -2,7 +2,6 @@ package wireguardendpoint
 
 import (
 	"context"
-	"github.com/ike-sh/Splicore/internal/splicore/engine/clientio"
 	"io"
 	"net"
 	"net/netip"
@@ -10,6 +9,7 @@ import (
 	"sync/atomic"
 
 	E "github.com/ike-sh/Splicore/internal/splicore/domain/endpoint"
+	"github.com/ike-sh/Splicore/internal/splicore/engine/clientio"
 	"github.com/ike-sh/Splicore/internal/splicore/nativetun"
 )
 
@@ -45,17 +45,22 @@ func newPeerRouter() *peerRouter {
 	return r
 }
 
-func (r *peerRouter) publish(links map[string]*peerLink) {
+// A present prefix with a nil link is reserved, but cannot forward traffic.
+// During a change reserve both the previous and proposed addresses. Disabled
+// peers keep their reservations across restarts and server key rotations.
+func (r *peerRouter) publish(links map[string]*peerLink, configs ...[]E.WireGuardPeer) {
 	t := &peerTable{links: links, routes: make(map[netip.Prefix]*peerLink)}
 	var seen [129]bool
-	for _, l := range links {
-		for _, raw := range l.peer.AllowedIPs {
-			prefix := netip.MustParsePrefix(raw).Masked()
-			t.routes[prefix] = l
-			bits := prefix.Bits()
-			if !seen[bits] {
-				seen[bits] = true
-				t.lengths = append(t.lengths, bits)
+	for _, peers := range configs {
+		for _, peer := range peers {
+			for _, raw := range peer.AllowedIPs {
+				prefix := netip.MustParsePrefix(raw).Masked()
+				t.routes[prefix] = links[peer.ID]
+				bits := prefix.Bits()
+				if !seen[bits] {
+					seen[bits] = true
+					t.lengths = append(t.lengths, bits)
+				}
 			}
 		}
 	}
@@ -64,19 +69,23 @@ func (r *peerRouter) publish(links map[string]*peerLink) {
 	r.table.Store(t)
 }
 
+func (t *peerTable) route(ip netip.Addr) (*peerLink, bool) {
+	for _, bits := range t.lengths {
+		if bits <= ip.BitLen() {
+			if l, found := t.routes[netip.PrefixFrom(ip, bits).Masked()]; found {
+				return l, true
+			}
+		}
+	}
+	return nil, false
+}
+
 func (r *peerRouter) lookup(ip netip.Addr) *peerLink {
 	if !r.admitted.Load() || !ip.IsValid() {
 		return nil
 	}
-	t := r.table.Load()
-	for _, bits := range t.lengths {
-		if bits <= ip.BitLen() {
-			if l := t.routes[netip.PrefixFrom(ip, bits).Masked()]; l != nil {
-				return l
-			}
-		}
-	}
-	return nil
+	link, _ := r.table.Load().route(ip)
+	return link
 }
 
 func (l *peerLink) close() error {
@@ -183,10 +192,15 @@ func (e *Endpoint) prepareLink(p E.WireGuardPeer) (*peerLink, error) {
 
 func (l *peerLink) admit(ctx context.Context, source, dest netip.AddrPort) (context.Context, bool) {
 	src, ip := source.Addr(), dest.Addr()
-	if l.e.managed.lookup(src) != l || !ip.IsValid() || ip.Is4In6() || ip.IsUnspecified() || ip.IsMulticast() {
+	router := l.e.managed
+	if !router.admitted.Load() || !src.IsValid() || !ip.IsValid() || ip.Is4In6() || ip.IsUnspecified() || ip.IsMulticast() {
 		return ctx, false
 	}
-	if other := l.e.managed.lookup(ip); other != nil && other != l {
+	table := router.table.Load()
+	if owner, _ := table.route(src); owner != l {
+		return ctx, false
+	}
+	if other, reserved := table.route(ip); reserved && other != l {
 		return ctx, false
 	}
 	local := ip.IsLoopback()

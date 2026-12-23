@@ -37,7 +37,11 @@ func TestManagedWireGuardVaultAndWitness(t *testing.T) {
 	}
 	save := func(s *Store, inject error) error {
 		t.Helper()
-		_, err := s.Transact(ctx, 0, actor(t), func(w ports.Writer) error {
+		base, err := s.State(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = s.Transact(ctx, base.Revision, actor(t), func(w ports.Writer) error {
 			if err := w.(ports.WireGuardWriter).SaveManagedWireGuard(state); err != nil {
 				return err
 			}
@@ -64,6 +68,29 @@ func TestManagedWireGuardVaultAndWitness(t *testing.T) {
 	}
 	if err = save(store, nil); err != nil {
 		t.Fatal(err)
+	}
+	// The service reads the latest database revision for each transaction.
+	// A stale endpoint snapshot must not be able to use it to overwrite a
+	// newer peer set, or skip an endpoint revision.
+	state.Revision = 2
+	state.StartRequested = true
+	if err = save(store, nil); err != nil {
+		t.Fatal(err)
+	}
+	state.StartRequested = false
+	for _, revision := range []identity.Revision{2, 4} {
+		state.Revision = revision
+		var conflict *identity.Error
+		if err = save(store, nil); !errors.As(err, &conflict) || conflict.Code != identity.Conflict || conflict.Current != 2 {
+			t.Fatalf("stale or nonconsecutive endpoint revision %d: %v", revision, err)
+		}
+	}
+	state.Revision = 3
+	if err = save(store, errors.New("abort update")); err == nil {
+		t.Fatal("failed update committed")
+	}
+	if rows, err := store.ManagedWireGuardEndpoints(ctx); err != nil || len(rows) != 1 || rows[0].Revision != 2 || !rows[0].StartRequested {
+		t.Fatal("conflict or rollback changed the committed endpoint", err)
 	}
 	if err = store.Close(); err != nil {
 		t.Fatal(err)

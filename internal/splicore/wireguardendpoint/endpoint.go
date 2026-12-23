@@ -238,7 +238,7 @@ func (e *Endpoint) startUserspace(request context.Context, config E.WireGuard) e
 			links[peer.ID] = l
 			e.resolved[peer.ID] = peer
 		}
-		e.managed.publish(links)
+		e.managed.publish(links, e.config.Peers)
 	} else {
 		e.stack, err = nativetun.New(e.ctx, stackDevice{e.tun}, nativetun.Options{MTU: uint32(e.config.InnerMTU()), Addresses: e.addresses, Dispatcher: authenticatedDispatcher{e}})
 		if err != nil {
@@ -368,13 +368,13 @@ func (e *Endpoint) peerFor(ip netip.Addr) (string, bool) {
 	return key, key != ""
 }
 
-func (e *Endpoint) target(ctx context.Context, target access.Endpoint) (netip.AddrPort, netip.Addr, error) {
+func (e *Endpoint) target(ctx context.Context, target access.Endpoint) (netip.AddrPort, netip.Addr, *peerLink, error) {
 	if target.Validate() != nil {
-		return netip.AddrPort{}, netip.Addr{}, E.ErrInvalid
+		return netip.AddrPort{}, netip.Addr{}, nil, E.ErrInvalid
 	}
 	ips, err := e.resolve(ctx, target.Host)
 	if err != nil {
-		return netip.AddrPort{}, netip.Addr{}, err
+		return netip.AddrPort{}, netip.Addr{}, nil, err
 	}
 	for _, ip := range ips {
 		local := netip.Addr{}
@@ -390,20 +390,54 @@ func (e *Endpoint) target(ctx context.Context, target access.Endpoint) (netip.Ad
 		if own || !local.IsValid() {
 			continue
 		}
-		if _, ok := e.peerFor(ip); ok {
-			return netip.AddrPortFrom(ip, target.Port), local, nil
+		if e.managed != nil {
+			if link := e.managed.lookup(ip); link != nil {
+				return netip.AddrPortFrom(ip, target.Port), local, link, nil
+			}
+		} else if _, ok := e.peerFor(ip); ok {
+			return netip.AddrPortFrom(ip, target.Port), local, nil, nil
 		}
 	}
-	return netip.AddrPort{}, netip.Addr{}, errors.New("WireGuard destination has no AllowedIPs route")
+	return netip.AddrPort{}, netip.Addr{}, nil, errors.New("WireGuard destination has no AllowedIPs route")
 }
 
-func (e *Endpoint) activeBackend() (WireGuardBackend, error) {
-	e.operation.Lock()
-	defer e.operation.Unlock()
-	if e.state != Active || e.ctx.Err() != nil {
-		return nil, net.ErrClosed
+type outboundStack interface {
+	DialTCP(context.Context, netip.Addr, netip.AddrPort) (net.Conn, error)
+	ListenUDP(context.Context, netip.Addr) (net.PacketConn, error)
+}
+
+type outboundRoute struct {
+	stack  outboundStack
+	link   *peerLink
+	remote netip.AddrPort
+	local  netip.Addr
+}
+
+func (e *Endpoint) outbound(ctx context.Context, target access.Endpoint) (outboundRoute, error) {
+	var route outboundRoute
+	// A managed mutation holds operation while joining retired dispatchers.
+	// A dispatcher routing back through this endpoint must never wait on it.
+	// Pin the stack selected by the same snapshot that resolved the route.
+	if e.managed != nil {
+		if !e.managed.admitted.Load() || e.ctx.Err() != nil {
+			return route, net.ErrClosed
+		}
+	} else {
+		e.operation.Lock()
+		if e.state == Active && e.ctx.Err() == nil {
+			route.stack = e.backend
+		}
+		e.operation.Unlock()
+		if route.stack == nil {
+			return route, net.ErrClosed
+		}
 	}
-	return e.backend, nil
+	var err error
+	route.remote, route.local, route.link, err = e.target(ctx, target)
+	if route.link != nil {
+		route.stack = route.link.stack
+	}
+	return route, err
 }
 
 func (e *Endpoint) DialContext(ctx context.Context, target access.Endpoint) (net.Conn, error) {
@@ -412,23 +446,11 @@ func (e *Endpoint) DialContext(ctx context.Context, target access.Endpoint) (net
 		return nil, err
 	}
 	defer done()
-	ctx = request
-	stack, err := e.activeBackend()
+	route, err := e.outbound(request, target)
 	if err != nil {
 		return nil, err
 	}
-	remote, local, err := e.target(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	if e.managed != nil {
-		l := e.managed.lookup(remote.Addr())
-		if l == nil {
-			return nil, net.ErrClosed
-		}
-		return l.stack.DialTCP(ctx, local, remote)
-	}
-	return stack.DialTCP(ctx, local, remote)
+	return route.stack.DialTCP(request, route.local, route.remote)
 }
 
 func (e *Endpoint) ListenPacket(ctx context.Context, target access.Endpoint) (net.PacketConn, error) {
@@ -437,34 +459,15 @@ func (e *Endpoint) ListenPacket(ctx context.Context, target access.Endpoint) (ne
 		return nil, err
 	}
 	defer done()
-	ctx = request
-	stack, err := e.activeBackend()
+	route, err := e.outbound(request, target)
 	if err != nil {
 		return nil, err
 	}
-	remote, local, err := e.target(ctx, target)
+	packet, err := route.stack.ListenUDP(request, route.local)
 	if err != nil {
 		return nil, err
 	}
-	var packet net.PacketConn
-	var link *peerLink
-	if e.managed != nil {
-		link = e.managed.lookup(remote.Addr())
-		if link == nil {
-			return nil, net.ErrClosed
-		}
-		packet, err = link.stack.ListenUDP(ctx, local)
-	} else {
-		packet, err = stack.ListenUDP(ctx, local)
-	}
-	if err != nil {
-		return nil, err
-	}
-	p, err := newOwnedPacket(packet, e, local, link)
-	if err != nil {
-		return nil, err
-	}
-	return p, nil
+	return newOwnedPacket(packet, e, route.local, route.link)
 }
 
 // Keep resolver diagnostics out of status/errors while preserving error identity.

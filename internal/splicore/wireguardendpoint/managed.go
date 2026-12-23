@@ -173,8 +173,8 @@ func (e *Endpoint) ChangePeer(ctx context.Context, action, id string, change E.P
 }
 
 func (e *Endpoint) changeActive(ctx context.Context, next E.WireGuard, id string, save func() error) error {
-	current := e.managed.table.Load().links
-	previous := current[id]
+	current := e.managed.table.Load()
+	previous := current.links[id]
 	// Metadata-only writes and repeated enable/disable commands do not retire
 	// transport keys or disturb an already established session.
 	if oldIndex, nextIndex := e.config.PeerIndex(id), next.PeerIndex(id); oldIndex >= 0 && nextIndex >= 0 {
@@ -201,9 +201,9 @@ func (e *Endpoint) changeActive(ctx context.Context, next E.WireGuard, id string
 			return err
 		}
 	}
-	working := maps.Clone(current)
+	working := maps.Clone(current.links)
 	delete(working, id)
-	e.managed.publish(working)
+	e.managed.publish(working, e.config.Peers, next.Peers)
 	err := e.swapDevicePeer(before, after)
 	if err == nil {
 		err = save()
@@ -221,7 +221,7 @@ func (e *Endpoint) changeActive(ctx context.Context, next E.WireGuard, id string
 			}
 			return errors.Join(err, restore)
 		}
-		e.managed.publish(current)
+		e.managed.table.Store(current)
 		return err
 	}
 	if previous != nil {
@@ -229,15 +229,17 @@ func (e *Endpoint) changeActive(ctx context.Context, next E.WireGuard, id string
 	}
 	delete(e.resolved, id)
 	if staged != nil {
-		links := maps.Clone(working)
-		links[id] = staged
+		working = maps.Clone(working)
+		working[id] = staged
 		e.resolved[id] = *after
-		e.managed.publish(links)
-	} else if len(working) == 0 {
+	}
+	if len(working) == 0 {
 		if err := e.resetManaged(); err != nil {
 			e.cancel()
 			return err
 		}
+	} else {
+		e.managed.publish(working, next.Peers)
 	}
 	return nil
 }
@@ -383,7 +385,7 @@ func (e *Endpoint) RotateServerKey(ctx context.Context, req E.ServerRotation, co
 		for _, old := range e.managed.table.Load().links {
 			_ = old.close()
 		}
-		e.managed.publish(staged)
+		e.managed.publish(staged, e.config.Peers)
 		staged = nil
 		e.managed.admitted.Store(true)
 	} else if err = save(); err != nil {
