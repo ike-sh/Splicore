@@ -119,7 +119,17 @@ func snellV5Initial() []byte {
 	return p
 }
 
+const snellV5ConcurrentFlows = 12
+
+// Distinguish concurrent replies without changing the Initial header or size.
+func snellV5FlowInitial(index int) []byte {
+	p := snellV5Initial()
+	p[len(p)-1] = byte(index + 1)
+	return p
+}
+
 type snellV5EchoObservation struct {
+	want       uint64
 	concurrent atomic.Bool
 	received   atomic.Uint64
 	sent       atomic.Uint64
@@ -127,10 +137,11 @@ type snellV5EchoObservation struct {
 
 func snellV5Echo(t *testing.T, host string, port int) access.Endpoint {
 	t.Helper()
-	return snellV5EchoObserved(t, host, port, nil)
+	endpoint, _ := snellV5EchoObserved(t, host, port, nil)
+	return endpoint
 }
 
-func snellV5EchoObserved(t *testing.T, host string, port int, observation *snellV5EchoObservation) access.Endpoint {
+func snellV5EchoObserved(t *testing.T, host string, port int, observation *snellV5EchoObservation) (access.Endpoint, func()) {
 	t.Helper()
 	p, err := net.ListenPacket("udp", net.JoinHostPort(host, fmt.Sprint(port)))
 	if err != nil {
@@ -141,13 +152,18 @@ func snellV5EchoObserved(t *testing.T, host string, port int, observation *snell
 	}
 	done := make(chan struct{})
 	endpoint := netaddrEndpoint(p.LocalAddr())
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = p.Close()
 		<-done
 		if observation != nil {
-			t.Logf("snell_v5_echo port=%d received=%d sent=%d", endpoint.Port, observation.received.Load(), observation.sent.Load())
+			received, sent := observation.received.Load(), observation.sent.Load()
+			t.Logf("snell_v5_echo port=%d received=%d sent=%d", endpoint.Port, received, sent)
+			if received != observation.want || sent != observation.want {
+				t.Errorf("concurrent echo: received %d, sent %d, want %d each", received, sent, observation.want)
+			}
 		}
 	})
+	t.Cleanup(stop)
 	go func() {
 		defer close(done)
 		b := make([]byte, 65535)
@@ -166,7 +182,7 @@ func snellV5EchoObserved(t *testing.T, host string, port int, observation *snell
 			}
 		}
 	}()
-	return endpoint
+	return endpoint, stop
 }
 
 func TestSnellV5NativeAndOfficial(t *testing.T) {
@@ -198,8 +214,8 @@ func TestSnellV5NativeAndOfficial(t *testing.T) {
 			}
 			for _, host := range []string{"127.0.0.1", "::1"} {
 				t.Run(host, func(t *testing.T) {
-					var echo snellV5EchoObservation
-					dst := snellV5EchoObserved(t, host, 0, &echo)
+					echo := snellV5EchoObservation{want: snellV5ConcurrentFlows}
+					dst, _ := snellV5EchoObserved(t, host, 0, &echo)
 					for _, quic := range []bool{false, true} {
 						t.Run(fmt.Sprintf("QUIC_%t", quic), func(t *testing.T) {
 							p, err := d.ListenPacket(ctx, dst)
@@ -241,7 +257,7 @@ func TestSnellV5NativeAndOfficial(t *testing.T) {
 						timedOut                bool
 						elapsed                 time.Duration
 					}
-					var flows [12]flowObservation
+					var flows [snellV5ConcurrentFlows]flowObservation
 					var wg sync.WaitGroup
 					echo.concurrent.Store(true)
 					for index := range flows {
@@ -263,7 +279,7 @@ func TestSnellV5NativeAndOfficial(t *testing.T) {
 								}
 							}()
 							_ = p.SetDeadline(start.Add(5 * time.Second))
-							want := snellV5Initial()
+							want := snellV5FlowInitial(index)
 							flow.phase = "write"
 							flow.written, err = p.WriteTo(want, nil)
 							if err != nil {

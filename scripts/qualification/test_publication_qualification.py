@@ -99,6 +99,19 @@ class CommandTests(unittest.TestCase):
             self.assertIn(required, pol['required_passed'])
             self.assertEqual(ids[P.PREFIX+required], 'pass')
 
+    def test_snell_v5_endpoint_controls_and_healthy_flows_are_mandatory(self):
+        base = 'internal/splicore/engine/native/TestSnellV5'
+        for stage in ('default-test', 'full-test', 'race'):
+            for peer in ('Official_false', 'Official_true'):
+                for leaf in (f'SourceEndpointReuse/{peer}', f'NativeAndOfficial/{peer}/127.0.0.1',
+                             f'NativeAndOfficial/{peer}/::1'):
+                    ids, pol = outcomes(LINUX, stage)
+                    name = base + leaf
+                    self.assertIn(name, pol['required_passed'])
+                    ids[P.PREFIX + name] = 'skip'
+                    with self.subTest(stage=stage, name=name), self.assertRaisesRegex(RuntimeError, 'required behaviors'):
+                        self.verify(receipt(stage, LINUX, ids, pol), stage, LINUX)
+
     def test_removed_required_behavior_fails_even_if_all_counts_and_claims_agree(self):
         examples = [('full-test', LINUX, 'internal/splicore/storage/sqlite/TestCommitWitnessFailClosed'),
                     ('default-test', WINDOWS, SYMLINK),
