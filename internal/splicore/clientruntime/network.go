@@ -85,6 +85,7 @@ func selectRouteFallback(ctx context.Context, gen *snapshot, inbound identity.ID
 	q := networkruntime.Query{ServerInbound: server, Port: target.Port, Network: network, LocalInbound: inbound}
 	if peer, ok := wireguardendpoint.PeerIdentity(ctx); ok {
 		q.EndpointTag = peer.EndpointTag
+		q.PeerID = peer.PeerID
 		q.PeerPublicKey = peer.PeerPublicKey
 	}
 	ip, err := netip.ParseAddr(target.Host)

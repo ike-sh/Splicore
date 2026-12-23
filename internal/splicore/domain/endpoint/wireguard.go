@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
 	"gopkg.in/yaml.v3"
@@ -76,13 +78,19 @@ func DecodeKey(value string) ([32]byte, error) {
 func EncodeKey(key [32]byte) string { return base64.StdEncoding.EncodeToString(key[:]) }
 
 type WireGuardPeer struct {
-	PublicKey                   string   `json:"public_key" yaml:"public_key"`
-	PreSharedKey                Secret   `json:"pre_shared_key,omitempty" yaml:"pre_shared_key,omitempty"`
-	Endpoint                    string   `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
-	AllowedIPs                  []string `json:"allowed_ips" yaml:"allowed_ips"`
-	PersistentKeepaliveInterval int      `json:"persistent_keepalive_interval,omitempty" yaml:"persistent_keepalive_interval,omitempty"`
+	ID                          string      `json:"id,omitempty" yaml:"id,omitempty"`
+	Name                        string      `json:"name,omitempty" yaml:"name,omitempty"`
+	Enabled                     *bool       `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	CreatedAt                   time.Time   `json:"created_at,omitzero" yaml:"created_at,omitempty"`
+	Policy                      *PeerPolicy `json:"policy,omitempty" yaml:"policy,omitempty"`
+	PublicKey                   string      `json:"public_key" yaml:"public_key"`
+	PreSharedKey                Secret      `json:"pre_shared_key,omitempty" yaml:"pre_shared_key,omitempty"`
+	Endpoint                    string      `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	AllowedIPs                  []string    `json:"allowed_ips" yaml:"allowed_ips"`
+	PersistentKeepaliveInterval int         `json:"persistent_keepalive_interval,omitempty" yaml:"persistent_keepalive_interval,omitempty"`
 }
 type WireGuard struct {
+	Managed    bool             `json:"managed,omitempty" yaml:"managed,omitempty"`
 	Backend    WireGuardBackend `json:"backend,omitempty" yaml:"backend,omitempty"`
 	Tag        string           `json:"tag" yaml:"tag"`
 	Addresses  []string         `json:"addresses" yaml:"addresses"`
@@ -112,9 +120,9 @@ func (c WireGuard) RequestedBackend() WireGuardBackend {
 func (c WireGuard) Clone() WireGuard {
 	c.Addresses = append([]string(nil), c.Addresses...)
 	c.Reserved = append([]int(nil), c.Reserved...)
-	c.Peers = append([]WireGuardPeer(nil), c.Peers...)
+	c.Peers = slices.Clone(c.Peers)
 	for i := range c.Peers {
-		c.Peers[i].AllowedIPs = append([]string(nil), c.Peers[i].AllowedIPs...)
+		c.Peers[i] = c.Peers[i].clone()
 	}
 	return c
 }
@@ -130,11 +138,14 @@ func (c WireGuard) Validate() error {
 	if b := c.RequestedBackend(); b != Userspace && b != Kernel && b != Auto {
 		return ErrInvalid
 	}
-	if c.Tag == "validate" || !identity.Label(c.Tag, 64) || strings.ContainsAny(c.Tag, "/\\ \t\r\n") || !c.PrivateKey.Present() || c.PrivateKey.Reveal() == ([32]byte{}) || c.ListenPort < 0 || c.ListenPort > 65535 || c.InnerMTU() < 1280 || c.InnerMTU() > 9000 || len(c.Addresses) == 0 || len(c.Addresses) > 16 || len(c.Peers) == 0 || len(c.Peers) > 128 {
+	if c.Tag == "validate" || !identity.Label(c.Tag, 64) || strings.ContainsAny(c.Tag, "/\\ \t\r\n") || !c.PrivateKey.Present() || c.PrivateKey.Reveal() == ([32]byte{}) || c.ListenPort < 0 || c.ListenPort > 65535 || c.InnerMTU() < 1280 || c.InnerMTU() > 9000 || len(c.Addresses) == 0 || len(c.Addresses) > 16 || c.Peers == nil || (!c.Managed && len(c.Peers) == 0) || len(c.Peers) > 128 {
 		return ErrInvalid
 	}
 	if c.Reserved != nil && (len(c.Reserved) != 3 || c.Reserved[0] != 0 || c.Reserved[1] != 0 || c.Reserved[2] != 0) {
 		return ErrInvalid
+	}
+	if err := c.validateManagement(); err != nil {
+		return err
 	}
 	addresses := map[netip.Addr]bool{}
 	for _, raw := range c.Addresses {
@@ -151,8 +162,8 @@ func (c WireGuard) Validate() error {
 	}
 	own := base64.StdEncoding.EncodeToString(sk.PublicKey().Bytes())
 	keys := map[[32]byte]bool{}
-	routes := map[netip.Prefix]bool{}
-	for _, p := range c.Peers {
+	routes := map[netip.Prefix]int{}
+	for i, p := range c.Peers {
 		key, err := DecodeKey(p.PublicKey)
 		if err != nil || keys[key] || p.PublicKey == own {
 			return ErrInvalid
@@ -180,10 +191,22 @@ func (c WireGuard) Validate() error {
 			}
 			prefix = prefix.Masked()
 			// Equal routes cannot be assigned to two credentials by declaration order.
-			if routes[prefix] {
+			if _, exists := routes[prefix]; exists {
 				return ErrInvalid
 			}
-			routes[prefix] = true
+			routes[prefix] = i
+		}
+	}
+	// With independent revocation, removing a narrow route must not silently
+	// transfer a device's IP to a broader peer. Legacy endpoints retain LPM.
+	if c.Managed {
+		for prefix, owner := range routes {
+			for bits := prefix.Bits() - 1; bits >= 0; bits-- {
+				parent := netip.PrefixFrom(prefix.Addr(), bits).Masked()
+				if other, ok := routes[parent]; ok && other != owner {
+					return ErrInvalid
+				}
+			}
 		}
 	}
 	return nil

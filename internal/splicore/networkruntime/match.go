@@ -14,6 +14,7 @@ import (
 type Query struct {
 	ServerInbound   identity.ID  `json:"server_inbound,omitempty"`
 	EndpointTag     string       `json:"endpoint_tag,omitempty"`
+	PeerID          string       `json:"peer_id,omitempty"`
 	PeerPublicKey   string       `json:"peer_public_key,omitempty"`
 	SniffedProtocol string       `json:"sniffed_protocol,omitempty"`
 	SniffedDomain   string       `json:"sniffed_domain,omitempty"`
@@ -29,7 +30,7 @@ func (q Query) Validate() error {
 	if q.ServerInbound != "" && q.ServerInbound.Validate() != nil {
 		return identity.Err(identity.Invalid, "invalid server inbound query")
 	}
-	if (q.EndpointTag == "") != (q.PeerPublicKey == "") {
+	if (q.EndpointTag == "") != (q.PeerPublicKey == "") || q.PeerID != "" && (q.EndpointTag == "" || !E.ValidPeerID(q.PeerID)) {
 		return identity.Err(identity.Invalid, "incomplete endpoint credential metadata")
 	}
 	if q.EndpointTag != "" {
@@ -68,16 +69,16 @@ func (q Query) Validate() error {
 }
 
 type compiledMatch struct {
-	serverInbounds               map[identity.ID]bool
-	endpointTags, peerPublicKeys map[string]bool
-	sniffedExact                 map[string]bool
-	exact                        map[string]bool
-	suffix, keyword              []string
-	cidrs                        []netip.Prefix
-	ports                        []P.PortRange
-	networks                     map[string]bool
-	locals                       map[identity.ID]bool
-	sets                         []identity.ID
+	serverInbounds                        map[identity.ID]bool
+	endpointTags, peerIDs, peerPublicKeys map[string]bool
+	sniffedExact                          map[string]bool
+	exact                                 map[string]bool
+	suffix, keyword                       []string
+	cidrs                                 []netip.Prefix
+	ports                                 []P.PortRange
+	networks                              map[string]bool
+	locals                                map[identity.ID]bool
+	sets                                  []identity.ID
 }
 type compiledRule struct {
 	id     identity.ID
@@ -107,6 +108,10 @@ func compileMatch(m P.RuleMatch) (compiledMatch, error) {
 	c.endpointTags = map[string]bool{}
 	for _, v := range m.EndpointTags {
 		c.endpointTags[v] = true
+	}
+	c.peerIDs = map[string]bool{}
+	for _, v := range m.PeerIDs {
+		c.peerIDs[v] = true
 	}
 	c.peerPublicKeys = map[string]bool{}
 	for _, v := range m.PeerPublicKeys {
@@ -195,7 +200,7 @@ func (m *Matcher) matches(c compiledMatch, q Query, depth int, used *[]identity.
 	if len(c.serverInbounds) > 0 && !c.serverInbounds[q.ServerInbound] {
 		return false
 	}
-	if len(c.endpointTags) > 0 && !c.endpointTags[q.EndpointTag] || len(c.peerPublicKeys) > 0 && !c.peerPublicKeys[q.PeerPublicKey] {
+	if len(c.endpointTags) > 0 && !c.endpointTags[q.EndpointTag] || len(c.peerPublicKeys) > 0 && !c.peerPublicKeys[q.PeerPublicKey] || len(c.peerIDs) > 0 && !c.peerIDs[q.PeerID] {
 		return false
 	}
 	if depth > 16 {

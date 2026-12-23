@@ -21,6 +21,7 @@ Usage:
   splicore key init --file <master.key>    Provision a new private vault key
   splicore vlessenc [--auth x25519|mlkem768] Generate VLESS Encryption key pair
   splicore wireguard <operation>           Manage standard WireGuard endpoints
+  splicore wireguard peer <operation>      list, get, add, update, remove, enable, disable, rotate, status
   splicore state integrity --source <db>   Inspect DB/commit-witness agreement
   splicore state establish-witness --source <db> --acknowledge-current-state
                                             Establish an explicit legacy baseline

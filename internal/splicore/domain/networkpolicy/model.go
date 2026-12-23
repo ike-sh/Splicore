@@ -51,6 +51,7 @@ type PortRange struct {
 type RuleMatch struct {
 	ServerInbounds []identity.ID `json:"server_inbounds,omitempty"`
 	EndpointTags   []string      `json:"endpoint_tags,omitempty"`
+	PeerIDs        []string      `json:"peer_ids,omitempty"`
 	PeerPublicKeys []string      `json:"peer_public_keys,omitempty"`
 	SniffedDomains []string      `json:"sniffed_domains,omitempty"`
 	Domains        []string      `json:"domains,omitempty"`
@@ -257,6 +258,14 @@ func (c Config) Validate(out, in map[identity.ID]bool) error {
 				return invalid("invalid network endpoint tag")
 			}
 		}
+		if len(m.PeerIDs) > 0 && len(m.EndpointTags) == 0 {
+			return invalid("WireGuard peer IDs require an endpoint tag")
+		}
+		for _, id := range m.PeerIDs {
+			if !E.ValidPeerID(id) {
+				return invalid("invalid WireGuard peer ID")
+			}
+		}
 		for _, key := range m.PeerPublicKeys {
 			if _, err := E.DecodeKey(key); err != nil {
 				return invalid("invalid WireGuard peer public key")
@@ -267,7 +276,7 @@ func (c Config) Validate(out, in map[identity.ID]bool) error {
 				return invalid("invalid server inbound identity")
 			}
 		}
-		size := len(m.ServerInbounds) + len(m.EndpointTags) + len(m.PeerPublicKeys) + len(m.SniffedDomains) + len(m.Domains) + len(m.Suffixes) + len(m.Keywords) + len(m.CIDRs) + len(m.Ports) + len(m.LocalInbounds) + len(m.RuleSets)
+		size := len(m.ServerInbounds) + len(m.EndpointTags) + len(m.PeerIDs) + len(m.PeerPublicKeys) + len(m.SniffedDomains) + len(m.Domains) + len(m.Suffixes) + len(m.Keywords) + len(m.CIDRs) + len(m.Ports) + len(m.LocalInbounds) + len(m.RuleSets)
 		if size > 256 || len(m.Networks) > 2 {
 			return invalid("rule match exceeds limits")
 		}
@@ -311,7 +320,7 @@ func (c Config) Validate(out, in map[identity.ID]bool) error {
 				return invalid("missing ruleset")
 			}
 		}
-		if dnsOnly && (len(m.ServerInbounds)+len(m.EndpointTags)+len(m.PeerPublicKeys)+len(m.SniffedDomains)+len(m.CIDRs)+len(m.Ports)+len(m.Networks)+len(m.LocalInbounds) > 0) {
+		if dnsOnly && (len(m.ServerInbounds)+len(m.EndpointTags)+len(m.PeerIDs)+len(m.PeerPublicKeys)+len(m.SniffedDomains)+len(m.CIDRs)+len(m.Ports)+len(m.Networks)+len(m.LocalInbounds) > 0) {
 			return invalid("DNS rules require domain-only matches")
 		}
 		return nil

@@ -99,18 +99,18 @@ type localListener struct {
 	done   chan struct{}
 }
 type session struct {
-	endpointTag, peerPublicKey string
-	account                    identity.ID
-	id                         identity.ID
-	inbound, outbound, node    identity.ID
-	packetLocal                io.Closer
-	local                      net.Conn
-	remote                     net.Conn       // assigned only while holding Manager.mu
-	packet                     net.PacketConn // assigned only while holding Manager.mu
-	kind                       string
-	dialer                     ports.ClientDialer
-	cancel                     context.CancelFunc
-	stats                      counter
+	endpointTag, peerID, peerPublicKey string
+	account                            identity.ID
+	id                                 identity.ID
+	inbound, outbound, node            identity.ID
+	packetLocal                        io.Closer
+	local                              net.Conn
+	remote                             net.Conn       // assigned only while holding Manager.mu
+	packet                             net.PacketConn // assigned only while holding Manager.mu
+	kind                               string
+	dialer                             ports.ClientDialer
+	cancel                             context.CancelFunc
+	stats                              counter
 }
 type Manager struct {
 	targetOwner    *clientio.Owner

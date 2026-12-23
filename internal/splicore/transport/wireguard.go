@@ -11,39 +11,8 @@ import (
 
 const wireGuardPath = "/api/v1/wireguard/endpoints"
 
-// wireGuardInput is an explicit sensitive request boundary, not a status or
-// diagnostic serialization. Ordinary typed configuration remains redacted.
-func wireGuardInput(c E.WireGuard) (json.RawMessage, error) {
-	b, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	var fields map[string]json.RawMessage
-	if err = json.Unmarshal(b, &fields); err != nil {
-		return nil, err
-	}
-	fields["private_key"], err = json.Marshal(E.EncodeKey(c.PrivateKey.Reveal()))
-	if err != nil {
-		return nil, err
-	}
-	peers := make([]map[string]json.RawMessage, len(c.Peers))
-	for i, p := range c.Peers {
-		raw, _ := json.Marshal(p)
-		_ = json.Unmarshal(raw, &peers[i])
-		delete(peers[i], "pre_shared_key")
-		if p.PreSharedKey.Present() {
-			peers[i]["pre_shared_key"], _ = json.Marshal(E.EncodeKey(p.PreSharedKey.Reveal()))
-		}
-	}
-	fields["peers"], err = json.Marshal(peers)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(fields)
-}
-
 func (c *Client) ValidateWireGuardEndpoint(ctx context.Context, config E.WireGuard) error {
-	b, err := wireGuardInput(config)
+	b, err := E.EncodeWireGuardInput(config)
 	if err != nil {
 		return err
 	}
@@ -53,7 +22,7 @@ func (c *Client) ValidateWireGuardEndpoint(ctx context.Context, config E.WireGua
 
 func (c *Client) CreateWireGuardEndpoint(ctx context.Context, config E.WireGuard) (wireguardendpoint.Status, error) {
 	var out wireguardendpoint.Status
-	b, err := wireGuardInput(config)
+	b, err := E.EncodeWireGuardInput(config)
 	if err == nil {
 		err = c.post(ctx, wireGuardPath, b, &out)
 	}
@@ -86,9 +55,62 @@ func (c *Client) WireGuardEndpoints(ctx context.Context) ([]wireguardendpoint.St
 
 func (c *Client) ReplaceWireGuardEndpoint(ctx context.Context, config E.WireGuard) (wireguardendpoint.Status, error) {
 	var out wireguardendpoint.Status
-	b, err := wireGuardInput(config)
+	b, err := E.EncodeWireGuardInput(config)
 	if err == nil {
 		err = c.post(ctx, wireGuardPath+"/"+url.PathEscape(config.Tag)+"/replace", b, &out)
 	}
 	return out, err
+}
+
+func (c *Client) ChangeWireGuardPeer(ctx context.Context, tag, action, id string, change E.PeerChange) (wireguardendpoint.Status, error) {
+	var out wireguardendpoint.Status
+	path := wireGuardPath + "/" + url.PathEscape(tag) + "/peers"
+	switch action {
+	case "add":
+		if id != "" {
+			return out, E.ErrInvalid
+		}
+	case "update", "remove", "enable", "disable", "rotate":
+		if !E.ValidPeerID(id) {
+			return out, E.ErrInvalid
+		}
+		path += "/" + id + "/" + action
+	default:
+		return out, E.ErrInvalid
+	}
+	raw, err := json.Marshal(change)
+	if err != nil {
+		return out, err
+	}
+	if change.PreSharedKey != nil {
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &fields); err != nil {
+			return out, err
+		}
+		fields["pre_shared_key"], err = json.Marshal(E.EncodeKey(change.PreSharedKey.Reveal()))
+		if err != nil {
+			return out, err
+		}
+		raw, err = json.Marshal(fields)
+		if err != nil {
+			return out, err
+		}
+	}
+	defer clear(raw)
+	err = c.post(ctx, path, json.RawMessage(raw), &out)
+	return out, err
+}
+
+func (c *Client) RotateWireGuardServerKey(ctx context.Context, tag string, req E.ServerRotation) (wireguardendpoint.Status, error) {
+	var status wireguardendpoint.Status
+	raw, err := json.Marshal(struct {
+		E.ServerRotation
+		Key string `json:"private_key"`
+	}{req, E.EncodeKey(req.PrivateKey.Reveal())})
+	if err != nil {
+		return status, err
+	}
+	defer clear(raw)
+	err = c.post(ctx, wireGuardPath+"/"+url.PathEscape(tag)+"/rotate-server", raw, &status)
+	return status, err
 }

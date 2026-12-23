@@ -81,6 +81,10 @@ func ServeWithReady(ctx context.Context, c config.Config, ready func() error) (e
 		return err
 	}
 	defer func() { err = errors.Join(err, service.CloseWireGuardEndpoints(context.Background())) }()
+	restore, err := service.RestoreManagedWireGuard(ctx)
+	if err != nil {
+		return err
+	}
 	for _, endpoint := range c.WireGuardEndpoints {
 		if _, err = service.CreateWireGuardEndpoint(ctx, endpoint); err != nil {
 			return err
@@ -98,6 +102,9 @@ func ServeWithReady(ctx context.Context, c config.Config, ready func() error) (e
 		if _, err = service.StartWireGuardEndpoint(ctx, endpoint.Tag); err != nil {
 			return err
 		}
+	}
+	if err = service.StartRestoredWireGuard(ctx, restore); err != nil {
+		return err
 	}
 	if err = service.StartManagement(ctx); err != nil {
 		return err

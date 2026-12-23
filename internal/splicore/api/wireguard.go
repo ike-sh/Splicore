@@ -25,6 +25,9 @@ func wireGuardRoute(w http.ResponseWriter, r *http.Request, q application.Querie
 	}
 	tail := strings.TrimPrefix(r.URL.Path, prefix)
 	parts := strings.Split(strings.TrimPrefix(tail, "/"), "/")
+	if len(parts) >= 2 && parts[0] != "" && parts[1] == "peers" {
+		return wireGuardPeerRoute(w, r, service, parts)
+	}
 	allowed := ""
 	tag := ""
 	op := ""
@@ -36,7 +39,7 @@ func wireGuardRoute(w http.ResponseWriter, r *http.Request, q application.Querie
 	} else if len(parts) == 1 && parts[0] != "" {
 		allowed = "GET"
 		tag = parts[0]
-	} else if len(parts) == 2 && parts[0] != "" && (parts[1] == "start" || parts[1] == "close" || parts[1] == "replace") {
+	} else if len(parts) == 2 && parts[0] != "" && (parts[1] == "start" || parts[1] == "close" || parts[1] == "replace" || parts[1] == "rotate-server") {
 		allowed = "POST"
 		tag = parts[0]
 		op = parts[1]
@@ -62,7 +65,16 @@ func wireGuardRoute(w http.ResponseWriter, r *http.Request, q application.Querie
 		if e != nil || len(body) > application.ClientDocumentLimit {
 			return fail(identity.Err(identity.Invalid, "WireGuard request exceeds limit"))
 		}
-		if op == "start" || op == "close" {
+		if op == "rotate-server" {
+			commands, ok := service.(application.WireGuardServerRotation)
+			if !ok {
+				return fail(identity.Err(identity.NotImplemented, "WireGuard server rotation unavailable"))
+			}
+			var change E.ServerRotation
+			if err = application.StrictClientJSON(body, &change); err == nil {
+				result, err = commands.RotateWireGuardServerKey(r.Context(), tag, change)
+			}
+		} else if op == "start" || op == "close" {
 			var empty struct{}
 			if len(body) > 0 {
 				err = application.StrictClientJSON(body, &empty)
@@ -97,5 +109,71 @@ func wireGuardRoute(w http.ResponseWriter, r *http.Request, q application.Querie
 		return fail(err)
 	}
 	writeJSON(w, http.StatusOK, result)
+	return true
+}
+
+func wireGuardPeerRoute(w http.ResponseWriter, r *http.Request, service application.WireGuardCommands, parts []string) bool {
+	fail := func(err error) bool { writeError(w, err); return true }
+	tag, id, action := parts[0], "", ""
+	allowed := ""
+	switch len(parts) {
+	case 2:
+		allowed = "GET, POST"
+		action = "add"
+	case 3:
+		if parts[2] != "" {
+			id = parts[2]
+			allowed = "GET"
+		}
+	case 4:
+		id, action = parts[2], parts[3]
+		if id != "" {
+			switch action {
+			case "status":
+				allowed = "GET"
+			case "update", "remove", "enable", "disable", "rotate":
+				allowed = "POST"
+			}
+		}
+	}
+	if allowed == "" {
+		return fail(identity.Err(identity.NotFound, "unknown WireGuard peer operation"))
+	}
+	if !strings.Contains(", "+allowed+", ", ", "+r.Method+", ") {
+		w.Header().Set("Allow", allowed)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return true
+	}
+	if r.Method == http.MethodGet {
+		status, err := service.WireGuardEndpointStatus(r.Context(), tag)
+		if err != nil {
+			return fail(err)
+		}
+		result, err := status.PeerView(id)
+		if err != nil {
+			return fail(err)
+		}
+		writeJSON(w, http.StatusOK, result)
+		return true
+	}
+	commands, ok := service.(application.WireGuardPeerCommands)
+	if !ok {
+		return fail(identity.Err(identity.NotImplemented, "WireGuard peer management unavailable"))
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, application.ClientDocumentLimit+1))
+	if err != nil || len(raw) > application.ClientDocumentLimit {
+		return fail(identity.Err(identity.Invalid, "WireGuard request exceeds limit"))
+	}
+	var change E.PeerChange
+	if len(raw) != 0 {
+		if err = application.StrictClientJSON(raw, &change); err != nil {
+			return fail(err)
+		}
+	}
+	status, err := commands.ChangeWireGuardPeer(r.Context(), tag, action, id, change)
+	if err != nil {
+		return fail(err)
+	}
+	writeJSON(w, http.StatusOK, status)
 	return true
 }

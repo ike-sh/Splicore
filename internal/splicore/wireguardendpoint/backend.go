@@ -130,8 +130,12 @@ type userspaceBackend struct {
 	config E.WireGuard
 }
 
-func (*userspaceBackend) Prepare(context.Context) error     { return nil }
-func (b *userspaceBackend) Start(ctx context.Context) error { return b.e.startUserspace(ctx, b.config) }
+func (*userspaceBackend) Prepare(context.Context) error { return nil }
+func (b *userspaceBackend) Start(ctx context.Context) error {
+	config := b.config
+	b.config = E.WireGuard{}
+	return b.e.startUserspace(ctx, config)
+}
 
 func (b *userspaceBackend) DialTCP(ctx context.Context, local netip.Addr, remote netip.AddrPort) (net.Conn, error) {
 	return b.e.stack.DialTCP(ctx, local, remote)
