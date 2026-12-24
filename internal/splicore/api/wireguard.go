@@ -39,10 +39,11 @@ func wireGuardRoute(w http.ResponseWriter, r *http.Request, q application.Querie
 	} else if len(parts) == 1 && parts[0] != "" {
 		allowed = "GET"
 		tag = parts[0]
-	} else if len(parts) == 2 && parts[0] != "" && (parts[1] == "start" || parts[1] == "close" || parts[1] == "replace" || parts[1] == "rotate-server") {
-		allowed = "POST"
-		tag = parts[0]
-		op = parts[1]
+	} else if len(parts) == 2 && parts[0] != "" {
+		switch parts[1] {
+		case "start", "close", "replace", "rotate-server", "update", "delete":
+			allowed, tag, op = "POST", parts[0], parts[1]
+		}
 	}
 	if allowed == "" {
 		return fail(identity.Err(identity.NotFound, "unknown WireGuard endpoint"))
@@ -65,7 +66,24 @@ func wireGuardRoute(w http.ResponseWriter, r *http.Request, q application.Querie
 		if e != nil || len(body) > application.ClientDocumentLimit {
 			return fail(identity.Err(identity.Invalid, "WireGuard request exceeds limit"))
 		}
-		if op == "rotate-server" {
+		if op == "update" || op == "delete" {
+			commands, ok := service.(application.WireGuardLifecycleCommands)
+			if !ok {
+				return fail(identity.Err(identity.NotImplemented, "WireGuard endpoint management unavailable"))
+			}
+			if op == "update" {
+				var change E.EndpointUpdate
+				if err = application.StrictClientJSON(body, &change); err == nil {
+					result, err = commands.UpdateWireGuardEndpoint(r.Context(), tag, change)
+				}
+			} else {
+				var req E.EndpointDelete
+				if err = application.StrictClientJSON(body, &req); err == nil {
+					err = commands.DeleteWireGuardEndpoint(r.Context(), tag, req)
+					result = map[string]bool{"deleted": err == nil}
+				}
+			}
+		} else if op == "rotate-server" {
 			commands, ok := service.(application.WireGuardServerRotation)
 			if !ok {
 				return fail(identity.Err(identity.NotImplemented, "WireGuard server rotation unavailable"))

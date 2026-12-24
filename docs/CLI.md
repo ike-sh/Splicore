@@ -21,6 +21,7 @@ splicore client status --config /etc/splicore/splicore.yaml
 | --- | --- |
 | `inbound`, `key` | Server resource creation, planning, application and explicit exports |
 | `vlessenc` | Explicit offline VLESS Encryption private/public key generation |
+| `wireguard` | Standard WireGuard endpoint and peer management |
 | `node`, `outbound`, `local-inbound`, `local-binding`, `route` | Typed client resources and route intent |
 | `client` | Client status, validation, planning, application, start/stop/restart |
 | `network`, `route-rule`, `rule-set`, `policy`, `dns`, `tun` | Network graph, selectors, DNS and local TUN intent |
@@ -55,6 +56,53 @@ foreground core/control is implemented; service installation remains Linux-only.
 See [API integration](api/README.md), [operations](OPERATIONS.md) and
 [configuration](CONFIGURATION.md). The retained application/domain types define
 the detailed JSON shapes for each resource.
+
+## Managed WireGuard endpoints
+
+Use `wireguard status` to read the endpoint's current `revision`. Both
+`update` and `delete` require this value. Refresh it after every change,
+including peer edits and start or close operations. A stale revision returns
+HTTP 409. Static bootstrap endpoints keep their existing configuration path.
+
+```sh
+cfg=/etc/splicore/splicore.yaml
+splicore wireguard status --config "$cfg" --tag wg0
+# Example for an endpoint whose current revision is 7
+splicore wireguard update --config "$cfg" --tag wg0 --revision 7 \
+  --listen-port 51820 --mtu 1380 --address 10.66.0.1/32 --address fd66::1/128
+```
+
+Omitted settings stay unchanged. Repeat `--address` for the complete replacement
+list of 1–16 IPv4 or IPv6 CIDRs. Port `0` requests automatic assignment. MTU
+`0` selects the default of 1420. Other MTUs must be 1280–9000. A port change
+may require clients to use the new port. Changing the local IPs or effective
+MTU recreates that endpoint's IP stacks and ends their existing sessions.
+Peer IDs, keys, access policies, enabled flags and startup intent are preserved.
+An occupied port on a running endpoint leaves the old listener in place.
+Stopped endpoints and endpoints without active peers bind on activation.
+
+For file input, use `--file patch.json` in place of the individual settings.
+The same JSON is accepted by `POST /api/v1/wireguard/endpoints/{tag}/update`.
+The revision is a decimal string in JSON. The CLI also accepts it separately
+as `--revision`. An update returns the endpoint status.
+
+```json
+{"expected_revision":"7","listen_port":51820,"mtu":1380,"addresses":["10.66.0.1/32","fd66::1/128"]}
+```
+
+`wireguard close` stops a managed endpoint and retains its configuration.
+**Delete permanently removes the entire managed endpoint and all its peers
+from the live database.** Remove any inbound, outbound and route references
+first. The API returns HTTP 409 with `endpoint_in_use` while references remain.
+
+```sh
+# Only to remove wg0, after confirming its current revision is 8
+splicore wireguard delete --config "$cfg" --tag wg0 --revision 8
+```
+
+The equivalent API request is `POST /api/v1/wireguard/endpoints/{tag}/delete`
+with `{"expected_revision":"8"}`. Success returns `{"deleted":true}`.
+Existing backups retain their original contents.
 
 ## Key provisioning
 

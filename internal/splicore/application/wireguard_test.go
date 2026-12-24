@@ -5,6 +5,7 @@ package application_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -345,5 +346,43 @@ func TestPhase34WireGuardToProxyAndServerToEndpoint(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestManagedWireGuardEndpointReferences(t *testing.T) {
+	ctx := t.Context()
+	s, store := setupProtocols(t, filepath.Join(t.TempDir(), "private", "state.db"), nil, registry.NativeCore)
+	defer stop(t, s, store)
+	enableClient(t, s)
+	k, _ := wgKeys(t)
+	status, err := s.CreateWireGuardEndpoint(ctx, E.WireGuard{Tag: "managed", PrivateKey: k, Addresses: []string{"10.34.0.1/32"}, Managed: true, Peers: []E.WireGuardPeer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func() error {
+		return s.DeleteWireGuardEndpoint(ctx, status.Tag, E.EndpointDelete{ExpectedRevision: status.Revision})
+	}
+	blocked := func() {
+		t.Helper()
+		err := remove()
+		if typed, ok := errors.AsType[*identity.Error](err); !ok || typed.Code != identity.EndpointInUse {
+			t.Fatal("referenced endpoint deletion should conflict", err)
+		}
+		records, err := store.ManagedWireGuardEndpoints(ctx)
+		if err != nil || len(records) != 1 || records[0].Revision != status.Revision {
+			t.Fatal("failed delete mutated durable state", err)
+		}
+	}
+	out := clientApply(t, s, application.ClientMutation{Resource: "outbound", Action: "create", Outbound: &client.Outbound{Name: "WireGuard endpoint", Kind: "endpoint", EndpointTag: status.Tag}}).ID
+	blocked()
+	clientApply(t, s, application.ClientMutation{Resource: "outbound", Action: "delete", ID: out})
+	in := clientApply(t, s, application.ClientMutation{Resource: "local-inbound", Action: "create", LocalInbound: &client.LocalInbound{Name: "WireGuard ingress", Kind: "endpoint", EndpointTag: status.Tag, SelectedOutbound: client.Direct}}).ID
+	blocked()
+	clientApply(t, s, application.ClientMutation{Resource: "local-inbound", Action: "delete", ID: in})
+	applyNetwork(t, s, P.Config{Route: P.RouteProfile{Rules: []P.RouteRule{{ID: networkID(t), Name: "peer policy", Match: P.RuleMatch{EndpointTags: []string{status.Tag}}, Action: P.Action{Kind: P.Direct}}}}})
+	blocked()
+	applyNetwork(t, s, P.Config{})
+	if err := remove(); err != nil {
+		t.Fatal(err)
 	}
 }

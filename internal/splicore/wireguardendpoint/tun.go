@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -13,7 +14,7 @@ import (
 // IP stack. It has no public packet-injection API. Each direction is bounded.
 type memoryTUN struct {
 	managed   *peerRouter
-	mtu       int
+	mtu       atomic.Int32
 	decrypted chan []byte
 	plaintext chan []byte
 	events    chan tun.Event
@@ -22,15 +23,25 @@ type memoryTUN struct {
 }
 
 func newMemoryTUN(mtu int) *memoryTUN {
-	t := &memoryTUN{mtu: mtu, decrypted: make(chan []byte, 256), plaintext: make(chan []byte, 256), events: make(chan tun.Event), done: make(chan struct{})}
+	t := &memoryTUN{decrypted: make(chan []byte, 256), plaintext: make(chan []byte, 256), events: make(chan tun.Event), done: make(chan struct{})}
+	t.mtu.Store(int32(mtu))
 	return t
 }
 func (t *memoryTUN) File() *os.File           { return nil }
 func (t *memoryTUN) Name() (string, error)    { return "splicore-wireguard", nil }
-func (t *memoryTUN) MTU() (int, error)        { return t.mtu, nil }
+func (t *memoryTUN) MTU() (int, error)        { return t.innerMTU(), nil }
 func (t *memoryTUN) BatchSize() int           { return 1 }
 func (t *memoryTUN) Events() <-chan tun.Event { return t.events }
 func (t *memoryTUN) Close() error             { t.once.Do(func() { close(t.done); close(t.events) }); return nil }
+
+func (t *memoryTUN) innerMTU() int { return int(t.mtu.Load()) }
+
+// Only the endpoint operation owner changes the device MTU or closes the TUN.
+func (t *memoryTUN) updateMTU(mtu int) {
+	if t.mtu.Swap(int32(mtu)) != int32(mtu) {
+		t.events <- tun.EventMTUUpdate
+	}
+}
 
 func (t *memoryTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	select {
@@ -66,7 +77,7 @@ func (t *memoryTUN) Write(bufs [][]byte, offset int) (int, error) {
 		if offset < 0 || offset > len(b) {
 			return i, io.ErrShortBuffer
 		}
-		if len(b)-offset > t.mtu {
+		if len(b)-offset > t.innerMTU() {
 			return i, io.ErrShortBuffer
 		}
 		select {
@@ -118,7 +129,7 @@ func (d stackDevice) Write(b []byte) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	if len(b) > d.tun.mtu {
+	if len(b) > d.tun.innerMTU() {
 		return 0, io.ErrShortBuffer
 	}
 	packet := append([]byte(nil), b...)

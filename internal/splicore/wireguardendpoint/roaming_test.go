@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -178,6 +179,13 @@ func TestWireGuardRoamingTamperReplayAndMalformed(t *testing.T) {
 	r.tamper = false
 	r.mu.Unlock()
 	exchange()
+	// Darwin's default send buffer is smaller than the maximum IPv4
+	// datagram. The malformed packet must reach the receiver under test.
+	if runtime.GOOS == "darwin" {
+		if err := r.backs[1].SetWriteBuffer(128 << 10); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, size := range []int{0, 1, 3, 4, 31, 32, 64, 92, 148, 149, 2048, 65507} {
 		bad := make([]byte, size)
 		if size >= 4 {

@@ -39,7 +39,61 @@ func validWireGuard(s E.ManagedState) bool {
 	}
 	return true
 }
+
+// A new incarnation starts at its installation commit revision. Reusing a
+// tag after deletion must never make an old endpoint revision valid again.
+func (w *writer) CreateManagedWireGuard(s E.ManagedState) error {
+	var base identity.Revision
+	if err := w.tx.QueryRowContext(w.ctx, "SELECT committed_revision FROM settings WHERE singleton=1").Scan(&base); err != nil {
+		return storageError(err)
+	}
+	if next, err := base.Next(); err != nil || next != s.Revision {
+		return identity.Err(identity.Conflict, "invalid initial WireGuard revision")
+	}
+	return w.writeManagedWireGuard(s, true)
+}
+
 func (w *writer) SaveManagedWireGuard(s E.ManagedState) error {
+	return w.writeManagedWireGuard(s, false)
+}
+
+// Authenticate the current record in the very transaction that will update
+// or remove it. A recent global revision does not imply a recent peer view.
+func (w *writer) checkWireGuardRevision(key string, expected identity.Revision) (identity.ID, error) {
+	if w.options.Cipher == nil {
+		return "", identity.Err(identity.Unavailable, "managed WireGuard requires a vault")
+	}
+	var node identity.ID
+	if err := w.tx.QueryRowContext(w.ctx, "SELECT id FROM nodes").Scan(&node); err != nil {
+		return "", storageError(err)
+	}
+	var value string
+	err := w.tx.QueryRowContext(w.ctx, "SELECT value FROM metadata WHERE key=?", key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", identity.Err(identity.Conflict, "WireGuard endpoint missing")
+	}
+	if err != nil {
+		return "", storageError(err)
+	}
+	current, err := openManagedWireGuard(w.options.Cipher, node, key, value)
+	if err != nil {
+		return "", err
+	}
+	if current.Revision != expected {
+		return "", identity.RevisionConflict(current.Revision)
+	}
+	return node, nil
+}
+
+func (w *writer) DeleteManagedWireGuard(tag string, expected identity.Revision) error {
+	key := wgPrefix + tag
+	if _, err := w.checkWireGuardRevision(key, expected); err != nil {
+		return err
+	}
+	return wireGuardWriteResult(w.tx.ExecContext(w.ctx, "DELETE FROM metadata WHERE key=?", key))
+}
+
+func (w *writer) writeManagedWireGuard(s E.ManagedState, create bool) error {
 	c := w.options.Cipher
 	if c == nil {
 		return identity.Err(identity.Unavailable, "managed WireGuard requires a vault")
@@ -47,29 +101,16 @@ func (w *writer) SaveManagedWireGuard(s E.ManagedState) error {
 	if !validWireGuard(s) {
 		return identity.Err(identity.Invalid, "invalid managed WireGuard endpoint")
 	}
-	var node identity.ID
-	if err := w.tx.QueryRowContext(w.ctx, "SELECT id FROM nodes").Scan(&node); err != nil {
-		return storageError(err)
-	}
 	key := wgPrefix + s.Config.Tag
-	// The global transaction revision protects all writers, but is read
-	// independently of the in-memory peer snapshot. Check the endpoint's
-	// own revision in this same transaction before replacing its ciphertext.
-	if s.Revision > 1 {
-		var value string
-		err := w.tx.QueryRowContext(w.ctx, "SELECT value FROM metadata WHERE key=?", key).Scan(&value)
-		if errors.Is(err, sql.ErrNoRows) {
-			return identity.Err(identity.Conflict, "WireGuard endpoint missing")
-		}
-		if err != nil {
+	var node identity.ID
+	if create {
+		if err := w.tx.QueryRowContext(w.ctx, "SELECT id FROM nodes").Scan(&node); err != nil {
 			return storageError(err)
 		}
-		current, err := openManagedWireGuard(c, node, key, value)
-		if err != nil {
+	} else {
+		var err error
+		if node, err = w.checkWireGuardRevision(key, s.Revision-1); err != nil {
 			return err
-		}
-		if current.Revision != s.Revision-1 {
-			return identity.RevisionConflict(current.Revision)
 		}
 	}
 	raw, err := E.EncodeWireGuardInput(s.Config)
@@ -87,10 +128,13 @@ func (w *writer) SaveManagedWireGuard(s E.ManagedState) error {
 		return identity.Err(identity.Unavailable, "WireGuard vault write failed")
 	}
 	value := base64.StdEncoding.EncodeToString(sealed)
-	if s.Revision == 1 {
-		return w.exec("INSERT INTO metadata(key,value) VALUES(?,?)", key, value)
+	if create {
+		return wireGuardWriteResult(w.tx.ExecContext(w.ctx, "INSERT INTO metadata(key,value) VALUES(?,?)", key, value))
 	}
-	result, err := w.tx.ExecContext(w.ctx, "UPDATE metadata SET value=? WHERE key=?", value, key)
+	return wireGuardWriteResult(w.tx.ExecContext(w.ctx, "UPDATE metadata SET value=? WHERE key=?", value, key))
+}
+
+func wireGuardWriteResult(result sql.Result, err error) error {
 	if err != nil {
 		return storageError(err)
 	}

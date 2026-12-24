@@ -306,7 +306,7 @@ func (s Status) PeerView(id string) (any, error) {
 
 func (e *Endpoint) Managed() bool { return e.managed != nil }
 
-// RotateServerKey is the only managed operation that invalidates every peer.
+// RotateServerKey invalidates every negotiated peer keypair.
 // Keep the listener, but discard all negotiated sessions and stack generations.
 func (e *Endpoint) RotateServerKey(ctx context.Context, req E.ServerRotation, commit CommitPeer) error {
 	e.operation.Lock()
@@ -345,19 +345,11 @@ func (e *Endpoint) RotateServerKey(ctx context.Context, req E.ServerRotation, co
 		return e.checkCommit(commit(ManagedState{Config: next, Revision: revision, StartRequested: e.wantActive}))
 	}
 	if e.state == Active {
-		staged := make(map[string]*peerLink)
-		defer func() {
-			for _, link := range staged {
-				_ = link.close()
-			}
-		}()
-		for id, peer := range e.resolved {
-			link, err := e.prepareLink(peer)
-			if err != nil {
-				return err
-			}
-			staged[id] = link
+		staged, err := e.prepareLinks(e.addresses, e.config.InnerMTU())
+		if err != nil {
+			return err
 		}
+		defer func() { closeLinks(staged) }()
 		replace := func(key E.Secret) error {
 			var b strings.Builder
 			material := key.Reveal()
@@ -382,9 +374,7 @@ func (e *Endpoint) RotateServerKey(ctx context.Context, req E.ServerRotation, co
 			e.managed.admitted.Store(e.ctx.Err() == nil)
 			return err
 		}
-		for _, old := range e.managed.table.Load().links {
-			_ = old.close()
-		}
+		closeLinks(e.managed.table.Load().links)
 		e.managed.publish(staged, e.config.Peers)
 		staged = nil
 		e.managed.admitted.Store(true)

@@ -157,6 +157,10 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardUnverifiedCommitStopsAdmission',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardReassignmentAndPolicy',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardIndependentPeer',
+                    'internal/splicore/application/TestManagedWireGuardEndpointReferences',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardSettingsRollback',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardSettingsConcurrent',
+                    'internal/splicore/wireguardendpoint/TestManagedWireGuardEndpointUpdate',
                 })
             # A passing parent can hide a skipped official peer or address family.
             for peer in ('Official_false', 'Official_true'):

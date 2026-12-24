@@ -57,7 +57,7 @@ func (s *Service) CreateWireGuardEndpoint(ctx context.Context, config E.WireGuar
 		return wireguardendpoint.Status{}, identity.Err(identity.Unavailable, "WireGuard endpoint unavailable")
 	}
 	if config.Managed {
-		if err = s.persistWireGuard(ctx)(endpoint.ManagedState()); err != nil {
+		if err = s.createManagedWireGuard(ctx, endpoint); err != nil {
 			_ = endpoint.Close()
 			return wireguardendpoint.Status{}, err
 		}
@@ -84,7 +84,7 @@ func (s *Service) ReplaceWireGuardEndpoint(ctx context.Context, config E.WireGua
 		return wireguardendpoint.Status{}, err
 	}
 	if config.Managed || old.Managed() {
-		return old.Status(), identity.Err(identity.Invalid, "use managed WireGuard peer operations")
+		return old.Status(), identity.Err(identity.Invalid, "use managed WireGuard update or peer operations")
 	}
 	if err = old.Close(); err != nil {
 		return old.Status(), err

@@ -34,6 +34,7 @@ type peerLink struct {
 	packets     *clientio.Owner
 	e           *Endpoint
 	peer        E.WireGuardPeer
+	addresses   []netip.Addr
 	device      *memoryTUN
 	stack       *nativetun.Runtime
 	allow, deny []netip.Prefix
@@ -155,7 +156,7 @@ type peerDevice struct {
 }
 
 func (d peerDevice) Write(b []byte) (int, error) {
-	if len(b) > d.tun.mtu {
+	if len(b) > d.tun.innerMTU() {
 		return 0, io.ErrShortBuffer
 	}
 	select {
@@ -167,7 +168,11 @@ func (d peerDevice) Write(b []byte) (int, error) {
 }
 
 func (e *Endpoint) prepareLink(p E.WireGuardPeer) (*peerLink, error) {
-	l := &peerLink{packets: clientio.New(), e: e, peer: p, device: newMemoryTUN(e.config.InnerMTU())}
+	return e.prepareLinkFor(p, e.addresses, e.config.InnerMTU())
+}
+
+func (e *Endpoint) prepareLinkFor(p E.WireGuardPeer, addresses []netip.Addr, mtu int) (*peerLink, error) {
+	l := &peerLink{packets: clientio.New(), e: e, peer: p, addresses: addresses, device: newMemoryTUN(mtu)}
 	if p.Policy != nil {
 		for _, s := range p.Policy.Allow {
 			l.allow = append(l.allow, netip.MustParsePrefix(s))
@@ -176,7 +181,7 @@ func (e *Endpoint) prepareLink(p E.WireGuardPeer) (*peerLink, error) {
 			l.deny = append(l.deny, netip.MustParsePrefix(s))
 		}
 	}
-	stack, err := nativetun.New(e.ctx, peerDevice{stackDevice{l.device}, l}, nativetun.Options{MTU: uint32(e.config.InnerMTU()), Addresses: e.addresses, Dispatcher: l})
+	stack, err := nativetun.New(e.ctx, peerDevice{stackDevice{l.device}, l}, nativetun.Options{MTU: uint32(mtu), Addresses: addresses, Dispatcher: l})
 	if err != nil {
 		_ = l.device.Close()
 		return nil, err
@@ -204,7 +209,7 @@ func (l *peerLink) admit(ctx context.Context, source, dest netip.AddrPort) (cont
 		return ctx, false
 	}
 	local := ip.IsLoopback()
-	for _, addr := range l.e.addresses {
+	for _, addr := range l.addresses {
 		if addr == src {
 			return ctx, false
 		}

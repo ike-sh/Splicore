@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"io"
+	"strconv"
 
 	"github.com/ike-sh/Splicore/internal/splicore/application"
 	E "github.com/ike-sh/Splicore/internal/splicore/domain/endpoint"
@@ -33,6 +34,36 @@ func wireGuardCLI(ctx context.Context, args []string, out, errOut io.Writer, dep
 	cfg := fs.String("config", "", "bootstrap file")
 	file := fs.String("file", "", "WireGuard endpoint JSON")
 	tag := fs.String("tag", "", "endpoint tag")
+	var change E.EndpointUpdate
+	var revision identity.Revision
+	if args[0] == "update" || args[0] == "delete" {
+		fs.Func("revision", "expected endpoint revision", func(s string) error {
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil || n < 1 || revision != 0 {
+				return E.ErrInvalid
+			}
+			revision = identity.Revision(n)
+			return nil
+		})
+	}
+	if args[0] == "update" {
+		optionalInt := func(dst **int) func(string) error {
+			return func(s string) error {
+				n, err := strconv.Atoi(s)
+				if err != nil || *dst != nil {
+					return E.ErrInvalid
+				}
+				*dst = &n
+				return nil
+			}
+		}
+		fs.Func("listen-port", "UDP port, 0 for automatic", optionalInt(&change.ListenPort))
+		fs.Func("mtu", "tunnel MTU, 0 for default", optionalInt(&change.MTU))
+		fs.Func("address", "replacement tunnel CIDR, repeat for multiple addresses", func(s string) error {
+			change.Addresses = append(change.Addresses, s)
+			return nil
+		})
+	}
 	var confirm string
 	if args[0] == "rotate-server" {
 		fs.StringVar(&confirm, "confirm-all-peers", "", "repeat endpoint tag to confirm all affected peers")
@@ -56,6 +87,42 @@ func wireGuardCLI(ctx context.Context, args []string, out, errOut io.Writer, dep
 	var result any
 	var err error
 	switch args[0] {
+	case "update", "delete":
+		commands, ok := service.(application.WireGuardLifecycleCommands)
+		if !ok || *tag == "" {
+			return bad()
+		}
+		if args[0] == "delete" {
+			if *file != "" || revision == 0 {
+				return bad()
+			}
+			err = commands.DeleteWireGuardEndpoint(ctx, *tag, E.EndpointDelete{ExpectedRevision: revision})
+			result = map[string]bool{"deleted": err == nil}
+			break
+		}
+		if *file != "" {
+			if change.ListenPort != nil || change.MTU != nil || change.Addresses != nil {
+				return bad()
+			}
+			raw, e := networkFile(*file)
+			if e != nil {
+				return failure(errOut, e)
+			}
+			defer clear(raw)
+			if e = application.StrictClientJSON(raw, &change); e != nil {
+				return failure(errOut, e)
+			}
+		}
+		if revision != 0 {
+			if change.ExpectedRevision != 0 && change.ExpectedRevision != revision {
+				return bad()
+			}
+			change.ExpectedRevision = revision
+		}
+		if change.ExpectedRevision < 1 || (change.ListenPort == nil && change.MTU == nil && change.Addresses == nil) {
+			return bad()
+		}
+		result, err = commands.UpdateWireGuardEndpoint(ctx, *tag, change)
 	case "rotate-server":
 		if *file == "" || *tag == "" || confirm != *tag {
 			return bad()

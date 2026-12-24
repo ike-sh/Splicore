@@ -81,6 +81,14 @@ type Endpoint struct {
 	err           error
 }
 
+func tunnelAddresses(config E.WireGuard) []netip.Addr {
+	addresses := make([]netip.Addr, len(config.Addresses))
+	for i, raw := range config.Addresses {
+		addresses[i] = netip.MustParsePrefix(raw).Addr()
+	}
+	return addresses
+}
+
 func New(parent context.Context, config E.WireGuard, options Options) (*Endpoint, error) {
 	config, err := config.PrepareManaged(time.Now())
 	if err != nil {
@@ -91,9 +99,7 @@ func New(parent context.Context, config E.WireGuard, options Options) (*Endpoint
 	}
 	ctx, cancel := context.WithCancel(parent)
 	e := &Endpoint{config: config, options: options, ctx: ctx, cancel: cancel, done: make(chan struct{}), state: Created, pending: clientio.New(), backendStatus: BackendStatus{Requested: config.RequestedBackend(), PeerCount: len(config.Peers)}}
-	for _, raw := range config.Addresses {
-		e.addresses = append(e.addresses, netip.MustParsePrefix(raw).Addr())
-	}
+	e.addresses = tunnelAddresses(config)
 	if config.Managed {
 		e.managed = newPeerRouter()
 		e.revision = 1
@@ -377,9 +383,21 @@ func (e *Endpoint) target(ctx context.Context, target access.Endpoint) (netip.Ad
 		return netip.AddrPort{}, netip.Addr{}, nil, err
 	}
 	for _, ip := range ips {
+		// Pin the local addresses and the stack to the same generation.
+		var link *peerLink
+		var addresses []netip.Addr
+		if e.managed != nil {
+			link = e.managed.lookup(ip)
+			if link == nil {
+				continue
+			}
+			addresses = link.addresses
+		} else {
+			addresses = e.addresses
+		}
 		local := netip.Addr{}
 		own := false
-		for _, address := range e.addresses {
+		for _, address := range addresses {
 			if address == ip {
 				own = true
 			}
@@ -390,11 +408,10 @@ func (e *Endpoint) target(ctx context.Context, target access.Endpoint) (netip.Ad
 		if own || !local.IsValid() {
 			continue
 		}
-		if e.managed != nil {
-			if link := e.managed.lookup(ip); link != nil {
-				return netip.AddrPortFrom(ip, target.Port), local, link, nil
-			}
-		} else if _, ok := e.peerFor(ip); ok {
+		if link != nil {
+			return netip.AddrPortFrom(ip, target.Port), local, link, nil
+		}
+		if _, ok := e.peerFor(ip); ok {
 			return netip.AddrPortFrom(ip, target.Port), local, nil, nil
 		}
 	}

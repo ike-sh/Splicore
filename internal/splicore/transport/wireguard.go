@@ -41,6 +41,32 @@ func (c *Client) CloseWireGuardEndpoint(ctx context.Context, tag string) (wiregu
 	return out, err
 }
 
+func (c *Client) UpdateWireGuardEndpoint(ctx context.Context, tag string, change E.EndpointUpdate) (wireguardendpoint.Status, error) {
+	var status wireguardendpoint.Status
+	raw, err := json.Marshal(change)
+	if err == nil {
+		err = c.post(ctx, wireGuardPath+"/"+url.PathEscape(tag)+"/update", raw, &status)
+	}
+	return status, err
+}
+
+func (c *Client) DeleteWireGuardEndpoint(ctx context.Context, tag string, req E.EndpointDelete) error {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Deleted bool `json:"deleted"`
+	}
+	if err = c.post(ctx, wireGuardPath+"/"+url.PathEscape(tag)+"/delete", raw, &result); err != nil {
+		return err
+	}
+	if !result.Deleted {
+		return E.ErrInvalid
+	}
+	return nil
+}
+
 func (c *Client) WireGuardEndpointStatus(ctx context.Context, tag string) (wireguardendpoint.Status, error) {
 	var out wireguardendpoint.Status
 	err := c.get(ctx, wireGuardPath+"/"+url.PathEscape(tag), &out)
