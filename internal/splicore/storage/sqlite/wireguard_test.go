@@ -42,7 +42,11 @@ func TestManagedWireGuardVaultAndWitness(t *testing.T) {
 			return err
 		}
 		_, err = s.Transact(ctx, base.Revision, actor(t), func(w ports.Writer) error {
-			if err := w.(ports.WireGuardWriter).SaveManagedWireGuard(state); err != nil {
+			write := w.(ports.WireGuardWriter).SaveManagedWireGuard
+			if state.Revision == 1 {
+				write = w.(ports.WireGuardWriter).CreateManagedWireGuard
+			}
+			if err := write(state); err != nil {
 				return err
 			}
 			return inject
@@ -91,6 +95,26 @@ func TestManagedWireGuardVaultAndWitness(t *testing.T) {
 	}
 	if rows, err := store.ManagedWireGuardEndpoints(ctx); err != nil || len(rows) != 1 || rows[0].Revision != 2 || !rows[0].StartRequested {
 		t.Fatal("conflict or rollback changed the committed endpoint", err)
+	}
+	for _, rev := range []identity.Revision{1, 2, 3} {
+		base, err := store.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleted := false
+		_, err = store.Transact(ctx, base.Revision, actor(t), func(w ports.Writer) error {
+			if err := w.(ports.WireGuardWriter).DeleteManagedWireGuard("wg", rev); err != nil {
+				return err
+			}
+			deleted = true
+			return errors.New("abort delete")
+		})
+		if err == nil || deleted != (rev == 2) {
+			t.Fatal("delete did not check the encrypted endpoint revision", rev, err)
+		}
+		if rows, err := store.ManagedWireGuardEndpoints(ctx); err != nil || len(rows) != 1 || rows[0].Revision != 2 {
+			t.Fatal("aborted delete changed the stored endpoint", err)
+		}
 	}
 	if err = store.Close(); err != nil {
 		t.Fatal(err)

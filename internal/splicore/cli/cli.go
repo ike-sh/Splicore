@@ -229,6 +229,9 @@ func failure(out io.Writer, err error) int {
 	message := "foundation operation failed"
 	if errors.As(err, &e) { // Known domain errors contain no user input; callers cannot smuggle text through transports.
 		message = string(e.Code) + ": command rejected"
+		if e.Code == identity.EndpointInUse {
+			message = "endpoint_in_use: remove inbound, outbound and route references before deletion"
+		}
 		if e.Code == identity.PortConflict {
 			message = "port_conflict: listener port is already in use"
 		}

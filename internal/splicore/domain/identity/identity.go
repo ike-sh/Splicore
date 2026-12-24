@@ -32,6 +32,7 @@ const (
 	UnsupportedPolicyForEngine   Code = "unsupported_policy_for_engine"
 	UnsupportedEngineFeature     Code = "unsupported_engine_feature"
 	PortConflict                 Code = "port_conflict"
+	EndpointInUse                Code = "endpoint_in_use"
 	Unavailable                  Code = "unavailable"
 	Corrupt                      Code = "corrupt_state"
 	StorageIntegrityUnverified   Code = "storage_integrity_unverified"

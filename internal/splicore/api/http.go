@@ -124,6 +124,9 @@ func writeError(w http.ResponseWriter, err error) {
 		case identity.UnsupportedEngineFeature:
 			status = http.StatusUnprocessableEntity
 			message = "unsupported engine feature combination"
+		case identity.EndpointInUse:
+			status = http.StatusConflict
+			message = "endpoint referenced by an inbound, outbound or route"
 		case identity.PortConflict:
 			status = http.StatusConflict
 			message = "listener port is already in use"

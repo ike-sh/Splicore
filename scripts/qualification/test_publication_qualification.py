@@ -102,7 +102,8 @@ class CommandTests(unittest.TestCase):
     def test_managed_wireguard_requires_the_independent_peer_and_ten_live_connections(self):
         package = 'internal/splicore/wireguardendpoint/TestManagedWireGuard'
         for stage in ('full-test', 'race'):
-            for leaf in ('IndependentPeer', 'TenLivePeers', 'CommitIsolation', 'ReassignmentAndPolicy'):
+            for leaf in ('IndependentPeer', 'TenLivePeers', 'CommitIsolation', 'ReassignmentAndPolicy',
+                         'SettingsRollback', 'SettingsConcurrent', 'EndpointUpdate'):
                 ids, pol = outcomes(LINUX, stage)
                 name = package + leaf
                 self.assertIn(name, pol['required_passed'])

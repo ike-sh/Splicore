@@ -225,3 +225,36 @@ type ServerRotation struct {
 	ConfirmAllPeers  string            `json:"confirm_all_peers"`
 	ExpectedRevision identity.Revision `json:"expected_revision"`
 }
+
+// EndpointUpdate is a patch. Zero explicitly selects an ephemeral port or
+// the default MTU. An empty address list must not be treated as an omission.
+type EndpointUpdate struct {
+	ExpectedRevision identity.Revision `json:"expected_revision"`
+	ListenPort       *int              `json:"listen_port,omitempty"`
+	MTU              *int              `json:"mtu,omitempty"`
+	Addresses        []string          `json:"addresses,omitzero"`
+}
+
+type EndpointDelete struct {
+	ExpectedRevision identity.Revision `json:"expected_revision"`
+}
+
+func (c WireGuard) ApplyUpdate(change EndpointUpdate) (WireGuard, error) {
+	if !c.Managed || change.ExpectedRevision < 1 || (change.ListenPort == nil && change.MTU == nil && change.Addresses == nil) {
+		return WireGuard{}, identity.Err(identity.Invalid, "managed WireGuard settings and revision required")
+	}
+	next := c.Clone()
+	if change.ListenPort != nil {
+		next.ListenPort = *change.ListenPort
+	}
+	if change.MTU != nil {
+		next.MTU = *change.MTU
+	}
+	if change.Addresses != nil {
+		next.Addresses = slices.Clone(change.Addresses)
+	}
+	if next.Validate() != nil {
+		return WireGuard{}, identity.Err(identity.Invalid, "invalid WireGuard endpoint settings")
+	}
+	return next, nil
+}

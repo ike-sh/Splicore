@@ -201,7 +201,7 @@ func (p *routedPacket) WriteTo(b []byte, address net.Addr) (n int, err error) {
 	}
 	var mtu int
 	if p.link != nil {
-		mtu = p.link.device.mtu
+		mtu = p.link.device.innerMTU()
 	} else {
 		mtu = p.endpoint.config.InnerMTU()
 	}

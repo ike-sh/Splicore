@@ -96,6 +96,12 @@ func TestWireGuardAPITransportCLI(t *testing.T) {
 		method, path, body string
 		code               int
 	}{
+		{"GET", "/api-wg/delete", "", 405},
+		{"POST", "/api-wg/delete", `{"expected_revision":"1"}`, 400},
+		{"POST", "/api-wg/update", `{"expected_revision":"1","mtu":1360}`, 400},
+		{"POST", "/api-wg/update", `{"expected_revision":"1","private_key":"secret"}`, 400},
+		{"POST", "/api-wg/delete", `{"expected_revision":"1","peers":[]}`, 400},
+		{"POST", "/missing/delete", `{"expected_revision":"1"}`, 404},
 		{"PUT", "", raw, 405}, {"GET", "/validate", "", 405}, {"GET", "?token=secret", "", 400}, {"POST", "/validate", strings.Replace(raw, "api-wg", "validate", 1), 400}, {"POST", "/validate", strings.Replace(raw, `"listen_port":0`, `"unknown":"secret","listen_port":0`, 1), 400}, {"POST", "/validate", strings.Replace(raw, pair.PrivateKey, "secret-bad-base64", 1), 400}, {"POST", "/api-wg/start", `{"private_key":"secret"}`, 400}, {"POST", "/api-wg/replace", strings.Replace(raw, "api-wg", "other", 1), 400}, {"GET", "/api-wg/unknown", "", 404}, {"POST", "/validate", strings.Repeat("x", application.ClientDocumentLimit+1), 400},
 	} {
 		request, err := http.NewRequest(tc.method, server.URL+"/api/v1/wireguard/endpoints"+tc.path, strings.NewReader(tc.body))

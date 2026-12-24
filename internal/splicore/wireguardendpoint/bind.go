@@ -31,6 +31,40 @@ type udpBind struct {
 	protected *underlay.Dialer
 	ctx       context.Context
 	socket    net.PacketConn
+	reserved  net.PacketConn
+}
+
+func (b *udpBind) listen(port uint16) (net.PacketConn, error) {
+	return b.protected.ListenPacket(b.ctx, "udp", net.JoinHostPort("::", strconv.Itoa(int(port))), "")
+}
+
+// WireGuard closes the old socket before opening the new one. Reserve the
+// actual protected socket first, so a port conflict or an aborted write never
+// takes down the working listener. Only the endpoint operation owner stages it.
+func (b *udpBind) reserve(port uint16) (uint16, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.socket == nil || b.reserved != nil {
+		return 0, net.ErrClosed
+	}
+	if int(port) == b.socket.LocalAddr().(*net.UDPAddr).Port {
+		return 0, nil // Pinning an already assigned ephemeral port.
+	}
+	socket, err := b.listen(port)
+	if err != nil {
+		return 0, err
+	}
+	b.reserved = socket
+	return uint16(socket.LocalAddr().(*net.UDPAddr).Port), nil
+}
+
+func (b *udpBind) releaseReservation() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.reserved != nil {
+		_ = b.reserved.Close()
+		b.reserved = nil
+	}
 }
 
 func (b *udpBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
@@ -39,9 +73,18 @@ func (b *udpBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if b.socket != nil {
 		return nil, 0, conn.ErrBindAlreadyOpen
 	}
-	socket, err := b.protected.ListenPacket(b.ctx, "udp", net.JoinHostPort("::", strconv.Itoa(int(port))), "")
-	if err != nil {
-		return nil, 0, err
+	socket := b.reserved
+	if socket != nil {
+		if socket.LocalAddr().(*net.UDPAddr).Port != int(port) {
+			return nil, 0, net.InvalidAddrError("unexpected WireGuard port")
+		}
+		b.reserved = nil
+	} else {
+		var err error
+		socket, err = b.listen(port)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	socket = wrapUDPReceiveConn(socket)
 	b.socket = socket
