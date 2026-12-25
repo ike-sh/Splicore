@@ -11,6 +11,8 @@ import (
 func DecodeRemotePayload(kind CredentialKind, value string) (Payload, error) {
 	var p Payload
 	switch kind {
+	case PrivateKey:
+		p = PrivateKeyPayload{Algorithm: "x25519", Material: secret.New(value)}
 	case PSK:
 		p = PSKPayload{Key: secret.New(value)}
 	case Password:

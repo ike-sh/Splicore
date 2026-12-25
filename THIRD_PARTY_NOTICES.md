@@ -8,6 +8,7 @@ unchanged; individual dependency terms remain applicable.
 
 | Module | Selected version | Preserved notices |
 | --- | --- | --- |
+| [tsudoku](protocol/tsudoku/ORIGIN.md) | v2.0.0 (source port) | [GPL-3.0-or-later](licenses/third-party/github.com/SUDOKU-ASCII/tsudoku/v2.0.0/LICENSE) · Copyright (C) 2026 saba |
 | github.com/andybalholm/brotli | v1.1.0 | [LICENSE](licenses/third-party/github.com/andybalholm/brotli/v1.1.0/LICENSE) |
 | github.com/apernet/quic-go | v0.63.1-0.20261004180939-a10df75c260c | [LICENSE](licenses/third-party/github.com/apernet/quic-go/v0.63.1-0.20261004180939-a10df75c260c/LICENSE) |
 | github.com/cespare/xxhash/v2 | v2.3.0 | [LICENSE.txt](licenses/third-party/github.com/cespare/xxhash/v2/v2.3.0/LICENSE.txt) |

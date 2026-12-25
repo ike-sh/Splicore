@@ -51,6 +51,13 @@ def main():
     env = {'SPLICORE_PHASE32_PEER_LOGS': str(root / 'vless-encryption-evidence'),
            'SPLICORE_PHASE33_PEER_LOGS': str(root / 'h3-evidence'), 'SPLICORE_PHASE34_PEER_LOGS': str(root / 'wg-evidence')}
     manifest = {'shadowquic': {'status': 'ISOLATED_NOT_QUALIFIED', 'included': False}}
+    if sys.platform == 'linux':
+        url = 'https://github.com/SUDOKU-ASCII/tsudoku/releases/download/v2.0.0/tsudoku-linux-amd64'
+        expected = '470642c22c0e17e917d091436f4263b592fed4cdcabaf525673889fee5e1b6cd'
+        tsudoku = fetch(root / 'tsudoku-linux-amd64', url, expected)
+        tsudoku.chmod(0o755)
+        env['SPLICORE_TSUDOKU_REFERENCE'] = str(tsudoku)
+        manifest['tsudoku'] = {'version': 'v2.0.0', 'url': url, 'binary_sha256': expected, 'test_only': True}
     if os.name != 'nt':
         url = 'https://dl.nssurge.com/snell/snell-server-v5.0.1-linux-amd64.zip'
         archive_sha256 = '9bea1c2b9e35b73b31634856c04d18c393072b9e5dcde6a32781d8b8f908c539'
