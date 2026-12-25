@@ -75,56 +75,65 @@ func TestTSudokuReferenceInterop(t *testing.T) {
 		if tc.web {
 			name = "httpht"
 		}
-		for _, client := range []bool{true, false} {
-			side := "reference-server"
-			if client {
-				side = "reference-client"
-			}
-			t.Run(side+"/"+name, func(t *testing.T) {
-				ctx := underlay.WithFactory(context.Background(), underlay.New())
-				in, keys := tsIntent(t, tc.mode, tc.web)
-				tcp := netaddrEndpoint(testfixture.TCP(t).Addr())
-				udp := trojanUDP(t)
-				ep := in.Inbound.Listeners[0].Endpoint
-				addr := net.JoinHostPort(ep.Host, portString(ep.Port))
-				sk := in.ServerCredentials[0].Payload.(access.PrivateKeyPayload).Material.Reveal()
-				cfg := map[string]any{"udp": tc.mode, "httpht": map[string]any{"enable": tc.web}, "padding-rate": 0.05}
+		for _, family := range []string{"ipv4", "ipv6"} {
+			for _, client := range []bool{true, false} {
+				side := "reference-server"
 				if client {
-					// Upstream always bypasses private and loopback targets, including in global mode.
-					// Supply documentation addresses and map them to echo sockets only inside this runtime.
-					routed := ports.WithTargetRouter(ctx, func(ctx context.Context, network, addr string, dial ports.TargetDialer) (net.Conn, error) {
-						dst := map[string]access.Endpoint{"tcp": tcp, "udp": udp}[network]
-						if dst.Port == 0 || addr != net.JoinHostPort("192.0.2.23", portString(dst.Port)) {
-							return nil, net.ErrClosed
-						}
-						return dial.DialContext(ctx, network, net.JoinHostPort(dst.Host, portString(dst.Port)))
-					})
-					h := tsStart(t, routed, in)
-					socks := testfixture.MieruIntent(t, "tcp").Inbound.Listeners[0].Endpoint
-					pub, _ := session.PublicKey(sk)
-					cfg["listen"] = net.JoinHostPort(socks.Host, portString(socks.Port))
-					cfg["server"] = addr
-					cfg["server-key"] = pub
-					cfg["private-key"] = keys[1]
-					cfg["mode"] = "global"
-					cfg["low-entropy"] = true
-					tsReference(t, exe, cfg)
-					sharedExternalPayload(t, socks, access.Endpoint{Host: "192.0.2.23", Port: tcp.Port}, access.Endpoint{Host: "192.0.2.23", Port: udp.Port})
-					if h.BindingStats(in.Bindings[0].ID).Upload != 0 || h.BindingStats(in.Bindings[1].ID).Download == 0 || h.BindingStats(in.Bindings[1].ID).TCPSessions == 0 || h.BindingStats(in.Bindings[1].ID).UDPSessions == 0 {
-						t.Fatal("incorrect authenticated user")
-					}
-				} else {
-					cfg["listen"] = addr
-					cfg["private-key"] = sk
-					cfg["users"] = []map[string]string{{"key": in.Credentials[0].Payload.(access.PSKPayload).Key.Reveal()}}
-					if tc.mode != "force" {
-						cfg["fallback"] = "127.0.0.1:1"
-					}
-					tsReference(t, exe, cfg)
-					d := tsDialer(t, ctx, in, keys[0], false)
-					tsTransfer(t, d, tcp, udp)
+					side = "reference-client"
 				}
-			})
+				t.Run(side+"/"+name+"/"+family, func(t *testing.T) {
+					ctx := underlay.WithFactory(context.Background(), underlay.New())
+					in, keys := tsIntent(t, tc.mode, tc.web)
+					host, target := "127.0.0.1", "192.0.2.23"
+					if family == "ipv6" {
+						host, target = "::1", "2001:db8::23"
+						for i := range in.Inbound.Listeners {
+							in.Inbound.Listeners[i].Endpoint.Host = host
+						}
+					}
+					tcp := netaddrEndpoint(vmessTCP(t, net.JoinHostPort(host, "0")).Addr())
+					udp := shadowsocksUDPFixtureAt(t, host)
+					ep := in.Inbound.Listeners[0].Endpoint
+					addr := net.JoinHostPort(ep.Host, portString(ep.Port))
+					sk := in.ServerCredentials[0].Payload.(access.PrivateKeyPayload).Material.Reveal()
+					cfg := map[string]any{"udp": tc.mode, "httpht": map[string]any{"enable": tc.web}, "padding-rate": 0.05}
+					if client {
+						// Upstream always bypasses private and loopback targets, including in global mode.
+						// Supply documentation addresses and map them to echo sockets only inside this runtime.
+						routed := ports.WithTargetRouter(ctx, func(ctx context.Context, network, addr string, dial ports.TargetDialer) (net.Conn, error) {
+							dst := map[string]access.Endpoint{"tcp": tcp, "udp": udp}[network]
+							if dst.Port == 0 || addr != net.JoinHostPort(target, portString(dst.Port)) {
+								return nil, net.ErrClosed
+							}
+							return dial.DialContext(ctx, network, net.JoinHostPort(dst.Host, portString(dst.Port)))
+						})
+						h := tsStart(t, routed, in)
+						socks := testfixture.MieruIntent(t, "tcp").Inbound.Listeners[0].Endpoint
+						pub, _ := session.PublicKey(sk)
+						cfg["listen"] = net.JoinHostPort(socks.Host, portString(socks.Port))
+						cfg["server"] = addr
+						cfg["server-key"] = pub
+						cfg["private-key"] = keys[1]
+						cfg["mode"] = "global"
+						cfg["low-entropy"] = true
+						tsReference(t, exe, cfg)
+						sharedExternalPayload(t, socks, access.Endpoint{Host: target, Port: tcp.Port}, access.Endpoint{Host: target, Port: udp.Port})
+						if h.BindingStats(in.Bindings[0].ID).Upload != 0 || h.BindingStats(in.Bindings[1].ID).Download == 0 || h.BindingStats(in.Bindings[1].ID).TCPSessions == 0 || h.BindingStats(in.Bindings[1].ID).UDPSessions == 0 {
+							t.Fatal("incorrect authenticated user")
+						}
+					} else {
+						cfg["listen"] = addr
+						cfg["private-key"] = sk
+						cfg["users"] = []map[string]string{{"key": in.Credentials[0].Payload.(access.PSKPayload).Key.Reveal()}}
+						if tc.mode != "force" {
+							cfg["fallback"] = "127.0.0.1:1"
+						}
+						tsReference(t, exe, cfg)
+						d := tsDialer(t, ctx, in, keys[0], false)
+						tsTransfer(t, d, tcp, udp)
+					}
+				})
+			}
 		}
 	}
 }

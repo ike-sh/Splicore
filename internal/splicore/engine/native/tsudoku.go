@@ -318,6 +318,35 @@ func (h *tsHandle) proxy(ctx context.Context, c net.Conn, kind byte, header io.R
 			return
 		}
 		relay.Join(ctx, traffic.Conn(c, &h.total, u), t)
+	case mux.KindExpose:
+		// This profile publishes no reverse services. tsudoku/1 requires
+		// an explicit refusal for each well-formed name on a tsumux stream.
+		// QUIC never admits this stream kind.
+		st, ok := c.(*mux.Stream)
+		if !ok {
+			return
+		}
+		names := st.Addr()
+		var count int
+		for len(names) > 0 {
+			n := int(names[0])
+			if n == 0 || len(names) < n+1 {
+				return
+			}
+			names = names[n+1:]
+			count++
+		}
+		if count == 0 {
+			return
+		}
+		_ = st.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err := st.Write(bytes.Repeat([]byte{1}, count)); err == nil {
+			_ = st.CloseWrite()
+			// Give the peer an opportunity to withdraw the rejected claims.
+			_ = st.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var one [1]byte
+			_, _ = st.Read(one[:])
+		}
 	case mux.KindDatagram:
 		if !valid() {
 			return

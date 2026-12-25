@@ -22,6 +22,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/engine/netaddr"
 	"github.com/ike-sh/Splicore/internal/splicore/engine/testfixture"
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/address"
 	module "github.com/ike-sh/Splicore/internal/splicore/protocol/tsudoku"
 	"github.com/ike-sh/Splicore/internal/splicore/underlay"
 	"github.com/ike-sh/Splicore/protocol/tsudoku/mux"
@@ -162,11 +163,16 @@ func tsTransfer(t *testing.T, d ports.ClientDialer, tcp, udp access.Endpoint) {
 	}
 	defer p.Close()
 	p.SetDeadline(time.Now().Add(10 * time.Second))
-	// The 16 KiB wire limit includes the seven-byte IPv4 SOCKS address.
+	// The 16 KiB wire limit includes the SOCKS address.
+	header, err := address.MarshalSOCKS(udp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := mux.MaxDatagram - len(header)
 	sizes := []int{1, 512, 8192}
 	// Darwin defaults to a 9216-byte OS datagram limit. Linux tests the full wire limit.
 	if runtime.GOOS == "linux" {
-		sizes = append(sizes, mux.MaxDatagram-7)
+		sizes = append(sizes, limit)
 	}
 	for _, size := range sizes {
 		if n, e := p.WriteTo(data[:size], netaddr.UDP(udp)); e != nil || n != size {
@@ -177,7 +183,7 @@ func tsTransfer(t *testing.T, d ports.ClientDialer, tcp, udp access.Endpoint) {
 			t.Fatal("UDP receive", size, n, e)
 		}
 	}
-	if _, e = p.WriteTo(data[:mux.MaxDatagram-6], netaddr.UDP(udp)); e == nil {
+	if _, e = p.WriteTo(data[:limit+1], netaddr.UDP(udp)); e == nil {
 		t.Fatal("oversized message accepted")
 	}
 }
@@ -297,6 +303,15 @@ func TestTSudokuNegativeAndShutdown(t *testing.T) {
 		}
 		st.Close()
 	}
+	expose, err := streamClient.(*tsClient).open(ctx, mux.KindExpose, []byte{3, 's', 's', 'h', 1, '/'})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expose.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err = io.ReadFull(expose, buf[:2]); err != nil || !bytes.Equal(buf[:2], []byte{1, 1}) {
+		t.Fatal("missing explicit service refusals", err)
+	}
+	expose.Close()
 	if calls.Load() != 0 {
 		t.Fatal("routed an unauthorized target")
 	}

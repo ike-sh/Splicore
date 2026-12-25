@@ -151,7 +151,8 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
             for mode in ('off', 'on', 'force', 'httpht'):
                 required.add(f'{ts}NativeLoopback/{mode}')
                 for side in ('reference-client', 'reference-server'):
-                    required.add(f'{ts}ReferenceInterop/{side}/{mode}')
+                    for family in ('ipv4', 'ipv6'):
+                        required.add(f'{ts}ReferenceInterop/{side}/{mode}/{family}')
             required.update({
                 'internal/splicore/domain/endpoint/TestManagedWireGuardPeerValidation',
                 'internal/splicore/networkruntime/TestManagedWireGuardPeerRuleSurvivesRotation',

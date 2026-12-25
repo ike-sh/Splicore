@@ -15,6 +15,9 @@ import (
 	"github.com/ike-sh/Splicore/protocol/tsudoku/session"
 )
 
+// Keep generated links within the node provider import budget.
+const maxLink = 4096
+
 type URI struct {
 	Name       string
 	Endpoint   access.Endpoint
@@ -40,7 +43,7 @@ func (v URI) validate() error {
 	return nil
 }
 func ParseURI(raw string) (URI, error) {
-	if len(raw) > 8192 || !utf8.ValidString(raw) || strings.ContainsAny(raw, "\x00\r\n") {
+	if len(raw) > maxLink || !utf8.ValidString(raw) || strings.ContainsAny(raw, "\x00\r\n") {
 		return URI{}, invalid()
 	}
 	u, err := url.Parse(raw)
@@ -127,5 +130,9 @@ func EncodeURI(v URI) (string, error) {
 		q.Set("httpht", string(b))
 	}
 	u := url.URL{Scheme: "sudoku", User: url.UserPassword(o.ServerKey, v.PrivateKey.Reveal()), Host: net.JoinHostPort(v.Endpoint.Host, strconv.Itoa(int(v.Endpoint.Port))), RawQuery: q.Encode(), Fragment: v.Name}
-	return u.String(), nil
+	link := u.String()
+	if len(link) > maxLink {
+		return "", invalid()
+	}
+	return link, nil
 }
