@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"database/sql"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/access"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
 	"time"
@@ -9,11 +10,15 @@ import (
 func (w *writer) bindingUser(b access.Binding, expected identity.Revision) error {
 	var account, inbound, credential identity.ID
 	var revision identity.Revision
-	if err := w.tx.QueryRowContext(w.ctx, "SELECT account_id,inbound_id,credential_id,revision FROM bindings WHERE id=?", b.ID).Scan(&account, &inbound, &credential, &revision); err != nil {
+	var prior sql.NullString
+	if err := w.tx.QueryRowContext(w.ctx, "SELECT account_id,inbound_id,credential_id,revision,policy_override_id FROM bindings WHERE id=?", b.ID).Scan(&account, &inbound, &credential, &revision, &prior); err != nil {
 		return storageError(err)
 	}
 	if revision != expected {
 		return identity.RevisionConflict(revision)
+	}
+	if prior.Valid != (b.PolicyOverrideID != nil) || prior.Valid && prior.String != string(*b.PolicyOverrideID) {
+		return identity.Err(identity.Conflict, "binding policy changed")
 	}
 	if account != b.AccountID || inbound != b.InboundID || credential != b.CredentialID {
 		return identity.Err(identity.Invalid, "binding owner mismatch")
@@ -97,5 +102,8 @@ func (w *writer) DeleteBindingUser(b access.Binding, expected identity.Revision)
 	if err := w.exec("DELETE FROM credentials WHERE id=? AND account_id=?", b.CredentialID, b.AccountID); err != nil {
 		return err
 	}
-	return w.exec("DELETE FROM accounts WHERE id=?", b.AccountID)
+	if err := w.exec("DELETE FROM accounts WHERE id=?", b.AccountID); err != nil {
+		return err
+	}
+	return w.retireBindingPolicy(b)
 }

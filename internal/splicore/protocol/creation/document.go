@@ -22,8 +22,12 @@ func (f *Flag) UnmarshalJSON(b []byte) error {
 }
 
 func ValidateEnvelope(schema int, name string, listener, display access.Endpoint, mode string, count int) error {
+	return ValidateEnvelopeLimit(schema, name, listener, display, mode, count, 16)
+}
+
+func ValidateEnvelopeLimit(schema int, name string, listener, display access.Endpoint, mode string, count, limit int) error {
 	ip, err := netip.ParseAddr(listener.Host)
-	if schema != 1 || !identity.Label(name, 128) || listener.Validate() != nil || display.Validate() != nil || err != nil || ip.Zone() != "" || count < 1 || count > 16 || (mode != "" && mode != "metadata_only") {
+	if schema != 1 || !identity.Label(name, 128) || listener.Validate() != nil || display.Validate() != nil || err != nil || ip.Zone() != "" || count < 1 || count > limit || (mode != "" && mode != "metadata_only") {
 		return Invalid()
 	}
 	return nil

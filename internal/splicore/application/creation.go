@@ -8,6 +8,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/policy"
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/tsudoku"
 	"time"
 )
 
@@ -73,7 +74,16 @@ func (s *Service) PlanCreation(ctx context.Context, protocol string, b json.RawM
 	if err != nil {
 		return CreationPlan{}, err
 	}
-	return CreationPlan{Protocol: d.Protocol, Engine: d.Engine, Digest: s.creationDigest(protocol, b, state.Revision), Revision: state.Revision, Listener: d.Listener, Display: d.Display, Users: len(d.Users), TLSVerification: d.TLSVerification}, nil
+	enforced := false
+	if tsudoku.EnforcesBandwidth(d.Protocol, d.Settings) {
+		for _, user := range d.Users {
+			if user.Policy != nil {
+				enforced = true
+				break
+			}
+		}
+	}
+	return CreationPlan{PolicyEnforced: enforced, Protocol: d.Protocol, Engine: d.Engine, Digest: s.creationDigest(protocol, b, state.Revision), Revision: state.Revision, Listener: d.Listener, Display: d.Display, Users: len(d.Users), TLSVerification: d.TLSVerification}, nil
 }
 
 type creationResources struct {
@@ -160,6 +170,11 @@ func (s *Service) creationResources(d ports.CreationDraft, node identity.ID, cod
 }
 func (res creationResources) intent(revision identity.Revision) ports.RuntimeIntent {
 	in := ports.RuntimeIntent{Inbound: res.inbound, Revision: revision, ServerCredentials: res.serverCredentials}
+	if tsudoku.EnforcesBandwidth(res.inbound.Protocol, res.inbound.Settings.Data) {
+		for _, p := range res.policies {
+			setBandwidth(&in, p)
+		}
+	}
 	for n, b := range res.bindings {
 		if b.Enabled && accountAllowed(res.accounts[n]) {
 			in.Bindings = append(in.Bindings, b)
@@ -255,8 +270,9 @@ func (s *Service) ApplyCreation(ctx context.Context, protocol string, req ApplyR
 	}
 	out.InboundID = res.inbound.ID
 	out.Transaction = op
-	for _, b := range res.bindings {
-		out.Bindings = append(out.Bindings, BindingView{BindingID: b.ID, AccountID: b.AccountID, Enabled: b.Enabled, Revision: b.Revision, PolicyID: b.PolicyOverrideID})
+	enforced := tsudoku.EnforcesBandwidth(d.Protocol, d.Settings)
+	for n, b := range res.bindings {
+		out.Bindings = append(out.Bindings, BindingView{BindingID: b.ID, AccountID: b.AccountID, Enabled: b.Enabled, Revision: b.Revision, PolicyID: b.PolicyOverrideID, PolicyEnforced: enforced && b.PolicyOverrideID != nil && b.Enabled && accountAllowed(res.accounts[n])})
 	}
 	return out, nil
 }

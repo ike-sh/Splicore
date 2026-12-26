@@ -131,7 +131,7 @@ func (s *Service) setManagedProxyLifecycle(ctx context.Context, id identity.ID, 
 
 	// A stopped generation has no sockets to replace.
 	if handle == nil {
-		return commitManagedProxyWrite(ctx, repo, req.Revision, write)
+		return commitRuntimeWrite(ctx, repo, req.Revision, write)
 	}
 	intent, err := s.projection(ctx, in, req.Revision)
 	if err != nil {
@@ -182,7 +182,7 @@ func (s *Service) setManagedProxyLifecycle(ctx context.Context, id identity.ID, 
 	return op, nil
 }
 
-func commitManagedProxyWrite(ctx context.Context, repo ports.MultiBindingRepository, revision identity.Revision, write func(ports.Writer) error) (identity.Transaction, error) {
+func commitRuntimeWrite(ctx context.Context, repo ports.MultiBindingRepository, revision identity.Revision, write func(ports.Writer) error) (identity.Transaction, error) {
 	actor, err := localActor()
 	if err != nil {
 		return identity.Transaction{}, err

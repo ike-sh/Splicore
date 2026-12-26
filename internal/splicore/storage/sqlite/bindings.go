@@ -7,6 +7,7 @@ import (
 
 	"github.com/ike-sh/Splicore/internal/splicore/domain/access"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
+	"github.com/ike-sh/Splicore/internal/splicore/ports"
 )
 
 func (s *Store) BindingAllowed(ctx context.Context, binding access.Binding) bool {
@@ -94,4 +95,46 @@ func (w *writer) setBindingEnabled(id identity.ID, enabled bool, stamp identity.
 		return err
 	}
 	return w.exec("UPDATE bindings SET enabled=?,revision=?,updated_at=? WHERE id=?", enabled, next, utc(updated), id)
+}
+
+// Bandwidth reads only standalone speed policies. Missing, mixed or zero-denial
+// policies must never silently turn into unrestricted access.
+func (s *Store) Bandwidth(ctx context.Context, id identity.ID) (ports.Bandwidth, error) {
+	var up, down sql.NullInt64
+	err := s.db.QueryRowContext(ctx, "SELECT upload_bps,download_bps FROM traffic_policies WHERE id=? AND quota_bytes IS NULL AND reset_policy IS NULL AND max_sessions IS NULL", id).Scan(&up, &down)
+	if err != nil {
+		return ports.Bandwidth{}, storageError(err)
+	}
+	if !up.Valid && !down.Valid || up.Valid && up.Int64 <= 0 || down.Valid && down.Int64 <= 0 {
+		return ports.Bandwidth{}, identity.Err(identity.Corrupt, "invalid bandwidth policy")
+	}
+	return ports.Bandwidth{Upload: up.Int64, Download: down.Int64}, nil
+}
+
+func (w *writer) SetBindingPolicy(b access.Binding, policy *identity.ID, expected identity.Revision) error {
+	if err := w.bindingUser(b, expected); err != nil {
+		return err
+	}
+	stamp, err := w.bindingUpdateStamp(b.ID, expected)
+	if err != nil {
+		return err
+	}
+	next, err := expected.Next()
+	if err != nil {
+		return err
+	}
+	if err = w.exec("UPDATE bindings SET policy_override_id=?, revision=?, updated_at=? WHERE id=?", policy, next, utc(updateTime(time.Now(), stamp)), b.ID); err != nil {
+		return err
+	}
+	return w.retireBindingPolicy(b)
+}
+
+func (w *writer) retireBindingPolicy(b access.Binding) error {
+	id := b.PolicyOverrideID
+	if id == nil {
+		return nil
+	}
+	// Only tsudoku owns disposable binding-local speed policies. Preserve
+	// other protocols' metadata policies and any shared references.
+	return w.exec("DELETE FROM traffic_policies WHERE id=? AND EXISTS (SELECT 1 FROM inbounds WHERE id=? AND protocol='tsudoku') AND NOT EXISTS (SELECT 1 FROM bindings WHERE policy_override_id=?)", *id, b.InboundID, *id)
 }

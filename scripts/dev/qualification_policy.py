@@ -146,10 +146,18 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
             ts = 'internal/splicore/engine/native/TestTSudoku'
             required.update({ts + 'AdmissionAndRollback', ts + 'NegativeAndShutdown',
                              ts + 'NativeLoopback', ts + 'ReferenceInterop', ts + 'ConcurrentRouting',
-                             ts + 'Fallback', 'internal/splicore/cli/TestTSudokuOfflineProvisioning',
+                             ts + 'Fallback', ts + 'LiveUsers', ts + 'PartialDatagramTimeout',
+                             ts + 'UDPTargetIsolation', ts + 'OversizedReply', ts + 'SharedBandwidth', ts + 'BandwidthCancellation',
+                             'protocol/tsudoku/session/TestTSudokuReplayAcrossUserChanges',
+                             'internal/splicore/protocol/tsudoku/TestTSudokuBandwidthSettings',
+                             'internal/splicore/cli/TestTSudokuOfflineProvisioning',
                              'internal/splicore/protocol/tsudoku/TestTSudokuLinksAndCredentials'})
             for mode in ('off', 'on', 'force', 'httpht'):
                 required.add(f'{ts}NativeLoopback/{mode}')
+                required.add(f'{ts}LiveUsers/{mode}')
+                required.add(f'{ts}UDPTargetIsolation/{mode}')
+                if mode != 'off':
+                    required.add(f'{ts}SharedBandwidth/{mode}')
                 for side in ('reference-client', 'reference-server'):
                     for family in ('ipv4', 'ipv6'):
                         required.add(f'{ts}ReferenceInterop/{side}/{mode}/{family}')
@@ -161,6 +169,8 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
             if profile != 'default':
                 required.update({
                     'internal/splicore/application/TestTSudokuManagedRecovery',
+                    'internal/splicore/application/TestTSudokuBindingTransactions',
+                    'internal/splicore/application/TestTSudokuUserCapacity',
                     'internal/splicore/cli/TestManagedWireGuardControlAndRecovery',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardTenLivePeers',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardCommitIsolation',

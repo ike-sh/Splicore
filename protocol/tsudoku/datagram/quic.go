@@ -105,8 +105,8 @@ type Listener struct {
 	pc *udpServer
 }
 
-func Listen(pc *net.UDPConn, hs *session.Server, active func() bool, limit int) (*Listener, error) {
-	u := newUDPServer(pc, hs, active, limit)
+func Listen(pc *net.UDPConn, auth Authenticate, active func() bool, limit int) (*Listener, error) {
+	u := newUDPServer(pc, auth, active, limit)
 	tr := &quic.Transport{Conn: u, ConnContext: func(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
 		peer := u.peer(info.RemoteAddr)
 		if peer == nil || !active() {
@@ -127,15 +127,15 @@ func (l *Listener) Close() error {
 	l.pc.Close()
 	return l.tr.Close()
 }
-func (l *Listener) Accept(ctx context.Context) (*quic.Conn, session.UID, error) {
+func (l *Listener) Accept(ctx context.Context) (*quic.Conn, Identity, error) {
 	for {
 		qc, err := l.ln.Accept(ctx)
 		if err != nil {
-			return nil, session.UID{}, err
+			return nil, Identity{}, err
 		}
 		p, _ := qc.Context().Value(peerKey{}).(*udpPeer)
-		if p != nil && p == l.pc.peer(qc.RemoteAddr()) && l.pc.active() && p.claimed.CompareAndSwap(false, true) {
-			return qc, p.uid, nil
+		if p != nil && p == l.pc.peer(qc.RemoteAddr()) && l.pc.active() && p.identity.Lifetime.Err() == nil && p.claimed.CompareAndSwap(false, true) {
+			return qc, p.identity, nil
 		}
 		qc.CloseWithError(0, "")
 	}
