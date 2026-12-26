@@ -31,16 +31,17 @@ func (Module) Metadata() ports.ProtocolMetadata {
 	return ports.ProtocolMetadata{Roles: ports.Roles{Inbound: true, Outbound: true}, Key: Key(), ABI: 1, CredentialKinds: []access.CredentialKind{access.PSK, access.PrivateKey}, Availability: ports.Compiled, Qualification: "experimental", Provenance: "tsudoku v2.0.0 (853aaf6ea9e3), wire tsudoku/1, native Splicore adapter"}
 }
 func (Module) Capabilities(ports.CapabilityContext) ports.Capabilities {
-	return ports.Capabilities{Transport: ports.TransportCapabilities{TCP: true, UDPTransport: true, UDPPayload: true, IPv4: true, IPv6: true, DomainEndpoint: true}, Identity: ports.IdentityCapabilities{MultiUserNative: true, PerUserStats: true, AttributedPayload: ports.Native, NativeStats: ports.Native, StatsUnits: "authenticated payload bytes and logical streams per generation"}, Policy: ports.PolicyCapabilities{Quota: ports.Unsupported, SpeedLimit: ports.Unsupported, MaxSessions: ports.Unsupported}, Mutation: ports.MutationCapabilities{Users: ports.Restart, Listener: ports.MutationUnavailable}}
+	return ports.Capabilities{Transport: ports.TransportCapabilities{TCP: true, UDPTransport: true, UDPPayload: true, IPv4: true, IPv6: true, DomainEndpoint: true}, Identity: ports.IdentityCapabilities{MultiUserNative: true, PerUserStats: true, AttributedPayload: ports.Native, NativeStats: ports.Native, StatsUnits: "authenticated payload bytes and logical streams per generation"}, Policy: ports.PolicyCapabilities{Quota: ports.Unsupported, SpeedLimit: ports.Native, MaxSessions: ports.Unsupported}, Mutation: ports.MutationCapabilities{Users: ports.Hot, Listener: ports.MutationUnavailable}}
 }
 
 type Settings struct {
-	UDP         string  `json:"udp"`
-	HTTPHT      bool    `json:"httpht,omitempty"`
-	Fallback    string  `json:"fallback,omitempty"`
-	PaddingRate float64 `json:"padding_rate,omitempty"`
-	MaxSessions int     `json:"max_sessions,omitempty"`
-	MaxStreams  int     `json:"max_streams,omitempty"`
+	EnforceBandwidth bool    `json:"enforce_bandwidth,omitempty"`
+	UDP              string  `json:"udp"`
+	HTTPHT           bool    `json:"httpht,omitempty"`
+	Fallback         string  `json:"fallback,omitempty"`
+	PaddingRate      float64 `json:"padding_rate,omitempty"`
+	MaxSessions      int     `json:"max_sessions,omitempty"`
+	MaxStreams       int     `json:"max_streams,omitempty"`
 }
 type ClientOptions struct {
 	ServerKey   string  `json:"server_key"`
@@ -99,7 +100,10 @@ func ParseServer(raw string) (access.Endpoint, error) {
 	return a, nil
 }
 func Decode(b []byte) (Settings, error) {
-	s := Settings{UDP: "on", MaxSessions: 128, MaxStreams: 128}
+	return decodeSettings(b, false)
+}
+func decodeSettings(b []byte, enforce bool) (Settings, error) {
+	s := Settings{EnforceBandwidth: enforce, UDP: "on", MaxSessions: 128, MaxStreams: 128}
 	if decode(b, &s) != nil || !mode(s.UDP) || s.PaddingRate < 0 || s.PaddingRate > 1 || s.MaxSessions < 1 || s.MaxSessions > 512 || s.MaxStreams < 1 || s.MaxStreams > 1024 || s.UDP == "force" && (s.HTTPHT || s.Fallback != "") {
 		return Settings{}, invalid()
 	}
@@ -192,17 +196,24 @@ func (Module) ValidateCredential(c access.Credential) error {
 	return nil
 }
 func (m Module) BuildRuntime(_ context.Context, in ports.RuntimeIntent) (ports.RuntimeIntent, error) {
-	if m.ValidateInbound(in.Inbound) != nil || len(in.Credentials) != len(in.Bindings) || len(in.Bindings) > 16 || len(in.ServerCredentials) != 1 {
+	if m.ValidateInbound(in.Inbound) != nil || len(in.Credentials) != len(in.Bindings) || len(in.Bindings) > MaxUsers || len(in.ServerCredentials) != 1 {
 		return in, invalid()
 	}
 	sc := in.ServerCredentials[0]
 	if m.ValidateCredential(sc) != nil || sc.OwnerInboundID == nil || *sc.OwnerInboundID != in.Inbound.ID {
 		return in, invalid()
 	}
+	settings, _ := Decode(in.Inbound.Settings.Data)
 	ids := map[identity.ID]bool{}
 	seen := map[session.UID]bool{}
 	var creds []string
 	for i, b := range in.Bindings {
+		if settings.EnforceBandwidth && b.PolicyOverrideID != nil {
+			rate, ok := in.Bandwidth[*b.PolicyOverrideID]
+			if !ok || rate.Download < 0 || rate.Upload < 0 || rate == (ports.Bandwidth{}) || rate.Download > 1e12 || rate.Upload > 1e12 {
+				return in, invalid()
+			}
+		}
 		c := in.Credentials[i]
 		if b.Validate() != nil || !b.Enabled || ids[b.ID] || b.InboundID != in.Inbound.ID || b.CredentialID != c.ID || c.OwnerAccountID == nil || *c.OwnerAccountID != b.AccountID || m.ValidateCredential(c) != nil {
 			return in, invalid()

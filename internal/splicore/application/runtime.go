@@ -4,11 +4,14 @@ import (
 	"context"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/access"
 	"github.com/ike-sh/Splicore/internal/splicore/domain/identity"
+	"github.com/ike-sh/Splicore/internal/splicore/domain/policy"
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/tsudoku"
 	"time"
 )
 
 type BindingView struct {
+	Bandwidth      *[2]float64       `json:"bandwidth,omitempty"`
 	BindingID      identity.ID       `json:"binding_id"`
 	AccountID      identity.ID       `json:"account_id"`
 	Enabled        bool              `json:"enabled"`
@@ -41,8 +44,30 @@ func (s *Service) projection(ctx context.Context, i access.Inbound, revision ide
 	if err != nil {
 		return in, err
 	}
-	if len(bs) > 16 || len(bs) == 0 && !managedProxy(i) {
+	limit := 16
+	liveUsers := i.Protocol == tsudoku.Key()
+	if liveUsers {
+		limit = tsudoku.MaxUsers
+	}
+	if len(bs) > limit || len(bs) == 0 && !managedProxy(i) && !liveUsers {
 		return in, identity.Err(identity.Corrupt, "invalid inbound bindings")
+	}
+	if tsudoku.EnforcesBandwidth(i.Protocol, i.Settings.Data) {
+		in.Bandwidth = make(map[identity.ID]ports.Bandwidth)
+		for _, b := range bs {
+			if b.PolicyOverrideID == nil {
+				continue
+			}
+			reader, ok := s.runtime.repo.(ports.BandwidthRepository)
+			if !ok {
+				return in, identity.Err(identity.Unavailable, "bandwidth policy reader unavailable")
+			}
+			rates, err := reader.Bandwidth(ctx, *b.PolicyOverrideID)
+			if err != nil {
+				return in, err
+			}
+			in.Bandwidth[*b.PolicyOverrideID] = rates
+		}
 	}
 	for _, b := range bs {
 		a, err := s.repo.Account(ctx, b.AccountID)
@@ -63,6 +88,20 @@ func (s *Service) projection(ctx context.Context, i access.Inbound, revision ide
 		in.Credentials = append(in.Credentials, c)
 	}
 	return in, nil
+}
+
+func setBandwidth(in *ports.RuntimeIntent, p policy.TrafficPolicy) {
+	if in.Bandwidth == nil {
+		in.Bandwidth = make(map[identity.ID]ports.Bandwidth)
+	}
+	var rates ports.Bandwidth
+	if p.UploadBps != nil {
+		rates.Upload = *p.UploadBps
+	}
+	if p.DownloadBps != nil {
+		rates.Download = *p.DownloadBps
+	}
+	in.Bandwidth[p.ID] = rates
 }
 
 // commitCandidate owns the common pending/start/health/commit/admission sequence.

@@ -18,6 +18,14 @@ type RuntimeHandle interface {
 	Activate()
 	Stats() Stats
 }
+
+// LiveBindings prepares a user-only change without affecting admission.
+// The runtime owner serializes changes with shutdown and calls finish exactly
+// once, with true only after a verified durable commit.
+type LiveBindings interface {
+	PrepareBindings(context.Context, RuntimeIntent) (finish func(committed bool), err error)
+}
+
 type Stats struct {
 	Upload      int64 `json:"upload_bytes"`
 	Download    int64 `json:"download_bytes"`
@@ -97,6 +105,10 @@ type MultiBindingRepository interface {
 	BeginRuntimeOperation(context.Context, identity.Revision, identity.Actor, string) (identity.Transaction, error)
 }
 
+type BindingPolicyWriter interface {
+	SetBindingPolicy(access.Binding, *identity.ID, identity.Revision) error
+}
+
 type BindingWriter interface {
 	SetBindingEnabled(identity.ID, bool, identity.Revision) error
 }
@@ -121,6 +133,10 @@ type UserWriter interface {
 	RotateBindingCredential(access.Binding, access.Credential, identity.Revision) error
 	DeleteBindingUser(access.Binding, identity.Revision) error
 }
+type BindingBandwidth interface {
+	BindingBandwidth(identity.ID) (Bandwidth, bool)
+}
+
 type AttributedStats interface{ BindingStats(identity.ID) Stats }
 
 type InboundSession struct {

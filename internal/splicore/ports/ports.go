@@ -105,7 +105,16 @@ type CapabilityContext struct {
 	Engine   string
 	Platform string
 }
+
+// Bandwidth contains positive payload rates in bits/s. A missing direction
+// is unlimited. Only explicitly enabled inbound profiles consume these rates.
+type Bandwidth struct{ Download, Upload int64 }
+type BandwidthRepository interface {
+	Bandwidth(context.Context, identity.ID) (Bandwidth, error)
+}
+
 type RuntimeIntent struct {
+	Bandwidth         map[identity.ID]Bandwidth
 	Inbound           access.Inbound
 	Bindings          []access.Binding
 	Credentials       []access.Credential

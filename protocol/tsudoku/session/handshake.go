@@ -237,7 +237,7 @@ type Server struct {
 	users    map[UID]*user
 	up, down *sudoku.ASCII
 	rate     float64
-	seen     replayCache
+	seen     *replayCache
 }
 
 // NewServer takes the encoded server private key and user credentials.
@@ -246,20 +246,35 @@ func NewServer(privateKey string, credentials []string, paddingRate float64) (*S
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{priv: p, users: make(map[UID]*user), rate: paddingRate}
+	s := &Server{priv: p, seen: new(replayCache), rate: paddingRate}
 	s.up, s.down = asciiTables(p.PublicKey().Bytes())
+	return s.WithCredentials(credentials)
+}
+
+// WithCredentials prepares an immutable user snapshot on the same listener.
+// All generations share the replay window, including across disable/enable.
+func (s *Server) WithCredentials(credentials []string) (*Server, error) {
+	next := *s
+	next.users = make(map[UID]*user, len(credentials))
 	for _, cred := range credentials {
 		uid, pub, err := parseCredential(cred)
 		if err != nil {
 			return nil, err
 		}
-		ss, err := p.ECDH(pub)
+		if next.users[uid] != nil {
+			return nil, errKey
+		}
+		if prior := s.users[uid]; prior != nil && prior.pub.Equal(pub) {
+			next.users[uid] = prior
+			continue
+		}
+		ss, err := s.priv.ECDH(pub)
 		if err != nil {
 			return nil, err
 		}
-		s.users[uid] = &user{uid: uid, pub: pub, ss: ss}
+		next.users[uid] = &user{uid: uid, pub: pub, ss: ss}
 	}
-	return s, nil
+	return &next, nil
 }
 
 // Handshake reads and verifies a client hello and returns the session and

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,9 +13,12 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/proxy"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/snell"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/tsudoku"
 )
 
 type BindingRequest struct {
+	Bandwidth        json.RawMessage    `json:"bandwidth,omitempty"`
+	AccountName      string             `json:"account_name,omitempty"`
 	User             *proxy.ManagedUser `json:"user,omitempty"`
 	Action           string             `json:"action,omitempty"`
 	Credential       *CredentialInput   `json:"credential,omitempty"`
@@ -28,7 +32,7 @@ func (BindingRequest) Format(s fmt.State, _ rune) {
 	_, _ = s.Write([]byte("BindingRequest{[REDACTED]}"))
 }
 
-// SetBinding replaces only its owned Inbound. Rollback restores committed credentials.
+// SetBinding applies a revision-guarded user change on the owning inbound.
 func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingRequest) (op identity.Transaction, err error) {
 	if s.runtime == nil {
 		return op, identity.Err(identity.NotImplemented, "runtime unavailable")
@@ -71,12 +75,20 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 	// Snell has exactly one managed binding. Rotation is supported, but the
 	// broad user mutation capability must not authorize other actions.
 	snellBinding := i.Protocol == snell.Key(4) || i.Protocol == snell.Key(5) || i.Protocol == snell.Key(6)
+	tsBinding := i.Protocol == tsudoku.Key()
+	if req.AccountName != "" && (!tsBinding || req.Action != "add") ||
+		len(req.Bandwidth) != 0 && (!tsBinding || req.Action != "add" && req.Action != "bandwidth") {
+		return op, identity.Err(identity.Invalid, "unexpected binding enrollment fields")
+	}
 	if snellBinding {
 		if i.Engine != "native" || req.Action != "rotate" {
 			return op, identity.Err(identity.NotImplemented, "binding mutation unsupported")
 		}
-	} else if ports.EffectiveCapabilities(p.Capabilities(ports.CapabilityContext{Engine: i.Engine}), engine.Capabilities()).Mutation.Users != ports.Restart {
-		return op, identity.Err(identity.NotImplemented, "binding mutation unsupported")
+	} else {
+		mode := ports.EffectiveCapabilities(p.Capabilities(ports.CapabilityContext{Engine: i.Engine}), engine.Capabilities()).Mutation.Users
+		if mode != ports.Restart && mode != ports.Hot || tsBinding && mode != ports.Hot {
+			return op, identity.Err(identity.NotImplemented, "binding mutation unsupported")
+		}
 	}
 	bs, err := repo.Bindings(ctx, id)
 	if err != nil {
@@ -86,6 +98,9 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 		return op, identity.Err(identity.Invalid, "Snell rotation requires one enabled binding")
 	}
 	if req.Action == "add" {
+		if tsBinding {
+			return s.addTSudokuBinding(ctx, repo, i, bs, req)
+		}
 		if i.Protocol != proxy.Key("http") {
 			return op, identity.Err(identity.NotImplemented, "user enrollment requires a managed HTTP proxy inbound")
 		}
@@ -107,6 +122,9 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 	if target.Revision != req.ResourceRevision {
 		return op, identity.RevisionConflict(target.Revision)
 	}
+	if tsBinding && req.Action == "bandwidth" {
+		return s.updateTSudokuBandwidth(ctx, repo, i, *target, req)
+	}
 	if req.Action != "" && req.Action != "rotate" && req.Action != "delete" && req.Action != "revoke" || (req.Action == "rotate") != (req.Credential != nil) {
 		return op, identity.Err(identity.Invalid, "invalid binding mutation")
 	}
@@ -125,6 +143,11 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 			replacement, replacementOK := payload.(access.PSKPayload)
 			if !previousOK || !replacementOK || subtle.ConstantTimeCompare([]byte(previous.Key.Reveal()), []byte(replacement.Key.Reveal())) == 1 {
 				return op, identity.Err(identity.Invalid, "Snell rotation requires a different PSK")
+			}
+		}
+		if tsBinding {
+			if err := validateTSudokuEnrollment(ctx, repo, i, bs, target.ID, "", payload); err != nil {
+				return op, err
 			}
 		}
 		rotated.Payload = payload
@@ -153,7 +176,7 @@ func (s *Service) SetBinding(ctx context.Context, id identity.ID, req BindingReq
 	if req.Action == "" {
 		target.Enabled = req.Enabled
 	}
-	candidate := ports.RuntimeIntent{Inbound: i, Revision: state.Revision, ServerCredentials: oldIntent.ServerCredentials}
+	candidate := ports.RuntimeIntent{Inbound: i, Revision: state.Revision, ServerCredentials: oldIntent.ServerCredentials, Bandwidth: oldIntent.Bandwidth}
 	for _, b := range bs {
 		if (req.Action == "delete" || req.Action == "revoke") && b.ID == target.ID {
 			continue
@@ -226,11 +249,14 @@ func (s *Service) replaceBindingRuntime(ctx context.Context, repo ports.MultiBin
 	r := s.runtime
 	i := candidate.Inbound
 	id := i.ID
+	if p.Capabilities(ports.CapabilityContext{Engine: i.Engine}).Mutation.Users == ports.Hot {
+		return s.commitLiveBindings(ctx, repo, candidate, write)
+	}
 	if managedProxy(i) && !i.Enabled {
 		if _, err := p.BuildRuntime(ctx, candidate); err != nil {
 			return op, err
 		}
-		return commitManagedProxyWrite(ctx, repo, candidate.Revision, write)
+		return commitRuntimeWrite(ctx, repo, candidate.Revision, write)
 	}
 	h, err := s.prepare(ctx, candidate)
 	if err != nil {

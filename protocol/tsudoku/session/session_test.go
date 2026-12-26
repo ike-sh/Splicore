@@ -251,3 +251,32 @@ func testPackets(t *testing.T, l sudoku.Layout) {
 		return nil
 	})
 }
+
+func TestTSudokuReplayAcrossUserChanges(t *testing.T) {
+	priv, pub := GenerateKey()
+	k, _ := GenerateKey()
+	cred, _ := Credential(k)
+	cli, _ := NewClient(pub, k, 0)
+	server, _ := NewServer(priv, []string{cred}, 0)
+	hello, _, _, err := cli.PacketHello()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = server.AcceptPacket(hello); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := server.WithCredentials(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := empty.WithCredentials([]string{cred})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = restored.AcceptPacket(hello); err == nil {
+		t.Fatal("replayed hello admitted after re-enrollment")
+	}
+	if _, err = server.WithCredentials([]string{cred, cred}); err == nil {
+		t.Fatal("duplicate identity accepted")
+	}
+}

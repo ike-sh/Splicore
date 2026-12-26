@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ike-sh/Splicore/internal/splicore/domain/access"
+	"github.com/ike-sh/Splicore/internal/splicore/engine/netaddr"
 	"github.com/ike-sh/Splicore/internal/splicore/engine/testfixture"
 	"github.com/ike-sh/Splicore/internal/splicore/ports"
 	"github.com/ike-sh/Splicore/internal/splicore/underlay"
@@ -117,7 +119,10 @@ func TestTSudokuReferenceInterop(t *testing.T) {
 						cfg["mode"] = "global"
 						cfg["low-entropy"] = true
 						tsReference(t, exe, cfg)
-						sharedExternalPayload(t, socks, access.Endpoint{Host: target, Port: tcp.Port}, access.Endpoint{Host: target, Port: udp.Port})
+						tcpDst := access.Endpoint{Host: target, Port: tcp.Port}
+						udpDst := access.Endpoint{Host: target, Port: udp.Port}
+						sharedExternalPayload(t, socks, tcpDst, udpDst)
+						tsReferenceLiveChange(t, h, in, socks, tcpDst, udpDst)
 						if h.BindingStats(in.Bindings[0].ID).Upload != 0 || h.BindingStats(in.Bindings[1].ID).Download == 0 || h.BindingStats(in.Bindings[1].ID).TCPSessions == 0 || h.BindingStats(in.Bindings[1].ID).UDPSessions == 0 {
 							t.Fatal("incorrect authenticated user")
 						}
@@ -134,6 +139,50 @@ func TestTSudokuReferenceInterop(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// The official client owns both sockets throughout the update. A successful
+// fresh dial would not demonstrate continuity of an established stream.
+func tsReferenceLiveChange(t *testing.T, h *tsHandle, in ports.RuntimeIntent, socks, tcp, udp access.Endpoint) {
+	t.Helper()
+	c, _ := vmessSOCKSOpen(t, socks, tcp, false)
+	defer c.Close()
+	control, bound := vmessSOCKSOpen(t, socks, udp, true)
+	raw, err := net.Dial("udp", netaddr.UDP(bound).String())
+	if err != nil {
+		control.Close()
+		t.Fatal(err)
+	}
+	p := testfixture.SOCKSPacket(raw, control)
+	defer p.Close()
+	p.SetDeadline(time.Now().Add(5 * time.Second))
+	remaining := in
+	remaining.Bindings = in.Bindings[1:]
+	remaining.Credentials = in.Credentials[1:]
+	for phase, next := range []*ports.RuntimeIntent{nil, &remaining, &in} {
+		if next != nil {
+			finish, err := h.PrepareBindings(t.Context(), *next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish(true)
+		}
+		data := []byte{byte(phase), 7, 9}
+		got := make([]byte, len(data))
+		if _, err = c.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.ReadFull(c, got); err != nil || !bytes.Equal(data, got) {
+			t.Fatal("official TCP continuity", err)
+		}
+		clear(got)
+		if _, err = p.WriteTo(data, netaddr.UDP(udp)); err != nil {
+			t.Fatal(err)
+		}
+		if n, _, err := p.ReadFrom(got); err != nil || n != len(data) || !bytes.Equal(data, got) {
+			t.Fatal("official UDP continuity", err)
 		}
 	}
 }

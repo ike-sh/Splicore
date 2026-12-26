@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -13,7 +14,21 @@ import (
 // Packets owns each numeric target socket and joins every reply/idle worker
 // before returning its borrowed protocol packet. Each reader has private scratch.
 func Packets(ctx context.Context, packet net.PacketConn, dial func(context.Context, access.Endpoint) (net.Conn, error), idle time.Duration) error {
+	return packets(ctx, packet, dial, idle, false)
+}
+
+// ErrPacketTooLarge must only be returned before any frame bytes are written.
+var ErrPacketTooLarge = errors.New("datagram exceeds protocol limit")
+
+// BestEffortPackets isolates target lookup, admission and dial failures to
+// the affected datagram. A broken parent frame still ends the association.
+func BestEffortPackets(ctx context.Context, packet net.PacketConn, dial func(context.Context, access.Endpoint) (net.Conn, error), idle time.Duration) error {
+	return packets(ctx, packet, dial, idle, true)
+}
+
+func packets(ctx context.Context, packet net.PacketConn, dial func(context.Context, access.Endpoint) (net.Conn, error), idle time.Duration, bestEffort bool) error {
 	p := newPacketRelay(packet, dial, idle)
+	p.bestEffort = bestEffort
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { p.shutdown(); close(interrupted) })
 	defer func() {
@@ -35,20 +50,21 @@ func Packets(ctx context.Context, packet net.PacketConn, dial func(context.Conte
 		if err != nil {
 			return err
 		}
-		if err = p.write(ctx, dst, buffer[:n]); err != nil {
+		if err = p.write(ctx, dst, buffer[:n]); err != nil && (!bestEffort || ctx.Err() != nil) {
 			return err
 		}
 	}
 }
 
 type packetRelay struct {
-	mu      sync.Mutex
-	targets map[access.Endpoint]*packetTarget
-	closing bool
-	workers sync.WaitGroup
-	packet  net.PacketConn
-	dial    func(context.Context, access.Endpoint) (net.Conn, error)
-	idle    time.Duration
+	bestEffort bool
+	mu         sync.Mutex
+	targets    map[access.Endpoint]*packetTarget
+	closing    bool
+	workers    sync.WaitGroup
+	packet     net.PacketConn
+	dial       func(context.Context, access.Endpoint) (net.Conn, error)
+	idle       time.Duration
 }
 
 // Membership, terminal and last are guarded by the parent's mu. No blocking
@@ -190,6 +206,9 @@ func (p *packetRelay) read(t *packetTarget) {
 			_ = p.packet.SetReadDeadline(time.Now().Add(p.idle))
 		}
 		if _, err = p.packet.WriteTo(scratch[:n], t.conn.RemoteAddr()); err != nil {
+			if p.bestEffort && errors.Is(err, ErrPacketTooLarge) {
+				continue
+			}
 			// A framed parent write failure may consume a prefix. Preserve the adapter's
 			// terminal stream semantics and unblock ReadFrom.
 			_ = p.packet.Close()

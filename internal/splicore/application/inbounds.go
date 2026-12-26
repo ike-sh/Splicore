@@ -46,6 +46,12 @@ func (s *Service) views(ctx context.Context) (InboundPage, error) {
 			bv := BindingView{BindingID: b.ID, AccountID: b.AccountID, Enabled: b.Enabled, Revision: b.Revision, PolicyID: b.PolicyOverrideID}
 			if h, ok := s.runtime.handles[i.ID].(ports.AttributedStats); ok {
 				bv.Stats = h.BindingStats(b.ID)
+				if rates, ok := h.(ports.BindingBandwidth); ok {
+					if rate, limited := rates.BindingBandwidth(b.ID); limited {
+						bv.PolicyEnforced = true
+						bv.Bandwidth = &[2]float64{float64(rate.Download) / 1e6, float64(rate.Upload) / 1e6}
+					}
+				}
 			}
 			v.Bindings = append(v.Bindings, bv)
 		}

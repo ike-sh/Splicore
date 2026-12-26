@@ -66,3 +66,39 @@ func TestTSudokuLinksAndCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestTSudokuBandwidthSettings(t *testing.T) {
+	for _, s := range []string{"null", "[]", "[1]", "[1,2,3]", "[null,1]", "[1,-1]", "[1,1e309]", "[1,1e-9]", "[1,1000001]"} {
+		if _, err := Bandwidth([]byte(s)); err == nil {
+			t.Fatal("invalid rate accepted", s)
+		}
+	}
+	if p, err := Bandwidth([]byte("[0,0]")); err != nil || p != nil {
+		t.Fatal("zero must mean unlimited")
+	}
+	p, err := Bandwidth([]byte("[1.25,0]"))
+	if err != nil || p.UploadBps != nil || p.DownloadBps == nil || *p.DownloadBps != 1250000 {
+		t.Fatal("bandwidth units or direction")
+	}
+	sk, _ := session.GenerateKey()
+	k, _ := session.GenerateKey()
+	key, _ := session.Credential(k)
+	ep := access.Endpoint{Host: "127.0.0.1", Port: 443}
+	user := map[string]any{"account_name": "test", "key": key, "traffic_policy": map[string]any{"quota_bytes": 1, "upload_bps": 1}}
+	doc := map[string]any{"schema": 1, "name": "limited", "private_key": sk, "settings": map[string]any{}, "listener": ep, "display_endpoint": ep, "users": []any{user}, "policy_mode": "metadata_only"}
+	b, _ := json.Marshal(doc)
+	draft, err := (Module{}).DecodeCreation(b)
+	if err != nil || EnforcesBandwidth(Key(), draft.Settings) || EnforcesBandwidth(Key(), []byte("{}")) {
+		t.Fatal("metadata-only policy enabled", err)
+	}
+	user["bandwidth"] = []int{1, 2}
+	b, _ = json.Marshal(doc)
+	if _, err = (Module{}).DecodeCreation(b); err == nil {
+		t.Fatal("mixed policy accepted")
+	}
+	delete(user, "traffic_policy")
+	b, _ = json.Marshal(doc)
+	if _, err = (Module{}).DecodeCreation(b); err == nil {
+		t.Fatal("silently ignored bandwidth")
+	}
+}

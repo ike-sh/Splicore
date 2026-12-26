@@ -10,6 +10,8 @@ import (
 	"github.com/ike-sh/Splicore/protocol/tsudoku/session"
 )
 
+const MaxUsers = 128
+
 func (Module) DecodeCreation(b json.RawMessage) (ports.CreationDraft, error) {
 	var doc struct {
 		Schema     int             `json:"schema"`
@@ -20,6 +22,7 @@ func (Module) DecodeCreation(b json.RawMessage) (ports.CreationDraft, error) {
 		PrivateKey string          `json:"private_key"`
 		PolicyMode string          `json:"policy_mode,omitempty"`
 		Users      []struct {
+			Bandwidth      json.RawMessage    `json:"bandwidth,omitempty"`
 			Name           string             `json:"account_name"`
 			Key            string             `json:"key"`
 			Enabled        creation.Flag      `json:"enabled,omitempty"`
@@ -28,12 +31,17 @@ func (Module) DecodeCreation(b json.RawMessage) (ports.CreationDraft, error) {
 		} `json:"users"`
 	}
 	var d ports.CreationDraft
-	if creation.Decode(b, &doc) != nil || creation.ValidateEnvelope(doc.Schema, doc.Name, doc.Listener, doc.Display, doc.PolicyMode, len(doc.Users)) != nil || !canonical(doc.PrivateKey, 32) {
+	if creation.Decode(b, &doc) != nil || creation.ValidateEnvelopeLimit(doc.Schema, doc.Name, doc.Listener, doc.Display, doc.PolicyMode, len(doc.Users), MaxUsers) != nil || !canonical(doc.PrivateKey, 32) {
 		return d, invalid()
 	}
-	s, e := Decode(doc.Settings)
+	s, e := decodeSettings(doc.Settings, doc.PolicyMode != "metadata_only")
 	if e != nil {
 		return d, e
+	}
+	// Only new profiles opt into enforcement. A legacy metadata-only
+	// traffic_policy must never acquire enforcement during an upgrade.
+	if doc.PolicyMode == "metadata_only" && s.EnforceBandwidth {
+		return d, invalid()
 	}
 	data, _ := json.Marshal(s)
 	kinds := s.Transports()
@@ -44,6 +52,15 @@ func (Module) DecodeCreation(b json.RawMessage) (ports.CreationDraft, error) {
 	for _, u := range doc.Users {
 		if e := creation.ValidateUser(u.Name, u.Policy, doc.PolicyMode, names); e != nil {
 			return ports.CreationDraft{}, e
+		}
+		if len(u.Bandwidth) > 0 {
+			if !s.EnforceBandwidth || u.Policy != nil {
+				return ports.CreationDraft{}, invalid()
+			}
+			u.Policy, e = Bandwidth(u.Bandwidth)
+			if e != nil {
+				return ports.CreationDraft{}, e
+			}
 		}
 		id, e := session.CredentialUID(u.Key)
 		if e != nil || seen[id] || !canonical(u.Key, 40) {
@@ -64,4 +81,24 @@ func (Module) GenerateCreationCredential(p access.Payload) (access.Payload, erro
 		return nil, invalid()
 	}
 	return k, nil
+}
+
+// ValidateUsers also checks inactive credentials, which BuildRuntime never sees.
+func ValidateUsers(server access.Payload, users []access.Payload) error {
+	priv, ok := server.(access.PrivateKeyPayload)
+	if !ok || priv.Algorithm != "x25519" || len(users) > MaxUsers {
+		return invalid()
+	}
+	keys := make([]string, len(users))
+	for i, user := range users {
+		p, ok := user.(access.PSKPayload)
+		if !ok || !canonical(p.Key.Reveal(), 40) {
+			return invalid()
+		}
+		keys[i] = p.Key.Reveal()
+	}
+	if _, err := session.NewServer(priv.Material.Reveal(), keys, 0); err != nil {
+		return invalid()
+	}
+	return nil
 }

@@ -5,6 +5,7 @@ package datagram
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -52,7 +53,7 @@ func sized(c *net.UDPConn) *net.UDPConn {
 type udpServer struct {
 	socket
 	pc     *net.UDPConn
-	hs     *session.Server
+	auth   Authenticate
 	active func() bool
 	limit  int
 	mu     sync.RWMutex
@@ -63,7 +64,7 @@ type udpServer struct {
 type udpPeer struct {
 	addr         *net.UDPAddr // as QUIC knows the peer
 	p            *session.Packets
-	uid          session.UID
+	identity     Identity
 	claimed      atomic.Bool
 	write        sync.Mutex
 	hello, reply []byte
@@ -71,8 +72,17 @@ type udpPeer struct {
 	seen         time.Time // of the last packet; owned by ReadFrom
 }
 
-func newUDPServer(pc *net.UDPConn, hs *session.Server, active func() bool, limit int) *udpServer {
-	return &udpServer{socket: pc, pc: sized(pc), hs: hs, active: active, limit: limit + 16, peers: make(map[netip.AddrPort]*udpPeer), swept: time.Now()}
+// Identity pins the authorization that accepted this hello. A UID may be
+// reused after a rotation, so matching the UID alone at QUIC accept is unsafe.
+type Identity struct {
+	UID      session.UID
+	Lifetime context.Context
+}
+
+type Authenticate func([]byte) ([]byte, *session.Packets, Identity, error)
+
+func newUDPServer(pc *net.UDPConn, auth Authenticate, active func() bool, limit int) *udpServer {
+	return &udpServer{socket: pc, pc: sized(pc), auth: auth, active: active, limit: limit + 16, peers: make(map[netip.AddrPort]*udpPeer), swept: time.Now()}
 }
 
 func (s *udpServer) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -89,9 +99,11 @@ func (s *udpServer) ReadFrom(b []byte) (int, net.Addr, error) {
 		u := s.peers[from]
 		s.mu.RUnlock()
 		switch {
-		case u == nil:
+		case u == nil || u.identity.Lifetime.Err() != nil && !u.claimed.Load():
 			s.accept(pkt, from)
 
+		case u.identity.Lifetime.Err() != nil:
+			continue
 		case bytes.Equal(pkt, u.hello): // the server hello was lost
 			s.pc.WriteToUDPAddrPort(u.reply, from)
 		default:
@@ -106,12 +118,12 @@ func (s *udpServer) ReadFrom(b []byte) (int, net.Addr, error) {
 // accept answers a datagram from an unknown address if it is a valid hello,
 // and forgets the addresses that have been silent for long.
 func (s *udpServer) accept(hello []byte, from netip.AddrPort) {
-	reply, p, uid, err := s.hs.AcceptPacket(hello)
+	reply, p, id, err := s.auth(hello)
 	if err != nil {
 		return
 	}
 	now := time.Now()
-	u := &udpPeer{addr: net.UDPAddrFromAddrPort(from), p: p, uid: uid, hello: bytes.Clone(hello), reply: reply, seen: now}
+	u := &udpPeer{addr: net.UDPAddrFromAddrPort(from), p: p, identity: id, hello: bytes.Clone(hello), reply: reply, seen: now}
 	u.send = func(b []byte) error {
 		_, err := s.pc.WriteToUDPAddrPort(b, from)
 		return err
@@ -119,13 +131,13 @@ func (s *udpServer) accept(hello []byte, from netip.AddrPort) {
 	s.mu.Lock()
 	if now.Sub(s.swept) > quicIdle || len(s.peers) >= s.limit {
 		for a, v := range s.peers {
-			if !v.claimed.Load() && now.Sub(v.seen) > quicConfig.HandshakeIdleTimeout*2 {
+			if !v.claimed.Load() && (v.identity.Lifetime.Err() != nil || now.Sub(v.seen) > quicConfig.HandshakeIdleTimeout*2) {
 				delete(s.peers, a)
 			}
 		}
 		s.swept = now
 	}
-	if len(s.peers) >= s.limit {
+	if len(s.peers) >= s.limit || id.Lifetime.Err() != nil {
 		s.mu.Unlock()
 		return
 	}

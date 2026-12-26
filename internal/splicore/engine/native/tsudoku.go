@@ -40,23 +40,16 @@ func (c TSudokuCompiler) Compile(ctx context.Context, in ports.RuntimeIntent) (p
 	}
 	s, _ := module.Decode(in.Inbound.Settings.Data)
 	ep := in.Inbound.Listeners[0].Endpoint
-	h := &tsHandle{addr: net.JoinHostPort(ep.Host, portString(ep.Port)), s: s, targets: ports.RoutedTargetDialer(ctx, d), users: make(map[session.UID]*traffic.Counter), bindings: make(map[identity.ID]*traffic.Counter), done: make(chan struct{}), sessions: make(chan struct{}, s.MaxSessions), pending: make(chan struct{}, s.MaxSessions*3+16)}
-	var keys []string
-	for i, b := range in.Bindings {
-		k := in.Credentials[i].Payload.(access.PSKPayload).Key.Reveal()
-		uid, _ := session.CredentialUID(k)
-		h.users[uid] = &traffic.Counter{}
-		h.bindings[b.ID] = h.users[uid]
-		keys = append(keys, k)
+	h := &tsHandle{addr: net.JoinHostPort(ep.Host, portString(ep.Port)), s: s, targets: ports.RoutedTargetDialer(ctx, d), id: in.Inbound.ID, done: make(chan struct{}), sessions: make(chan struct{}, s.MaxSessions), pending: make(chan struct{}, s.MaxSessions*3+16)}
+	h.ctx, h.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	h.users, e = h.nextUsers(in, nil)
+	if e != nil {
+		h.cancel()
+		return nil, e
 	}
 	priv := in.ServerCredentials[0].Payload.(access.PrivateKeyPayload).Material.Reveal()
-	h.hs, e = session.NewServer(priv, keys, s.PaddingRate)
-	if e != nil {
-		return nil, identity.Err(identity.Invalid, "invalid tsudoku identity")
-	}
-	h.ctx, h.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	pub, _ := session.PublicKey(priv)
-	h.setupWeb(pub, d)
+	h.publicKey, _ = session.PublicKey(priv)
+	h.setupWeb(h.publicKey, d)
 	return h, nil
 }
 
@@ -66,13 +59,14 @@ type tsHandle struct {
 	cancel            context.CancelFunc
 	addr              string
 	s                 module.Settings
-	hs                *session.Server
+	id                identity.ID
+	publicKey         string
 	targets           ports.TargetDialer
 	tcp               net.Listener
 	udp               *datagram.Listener
 	web               tsWeb
-	users             map[session.UID]*traffic.Counter
-	bindings          map[identity.ID]*traffic.Counter
+	usersMu           sync.RWMutex
+	users             *tsUsers
 	total             traffic.Counter
 	sessions, pending chan struct{}
 	wg                sync.WaitGroup
@@ -99,7 +93,7 @@ func (h *tsHandle) Start(ctx context.Context) error {
 		var pc net.PacketConn
 		pc, err = lc.ListenPacket(ctx, "udp", h.addr)
 		if err == nil {
-			h.udp, err = datagram.Listen(pc.(*net.UDPConn), h.hs, h.admitted.Load, h.s.MaxSessions)
+			h.udp, err = datagram.Listen(pc.(*net.UDPConn), h.authenticatePacket, h.admitted.Load, h.s.MaxSessions)
 		}
 	}
 	if err != nil {
@@ -140,8 +134,8 @@ func (h *tsHandle) Health(ctx context.Context) error {
 }
 func (h *tsHandle) Stats() ports.Stats { return h.total.Snapshot() }
 func (h *tsHandle) BindingStats(id identity.ID) ports.Stats {
-	if c := h.bindings[id]; c != nil {
-		return c.Snapshot()
+	if c := h.snapshot().bindings[id]; c != nil {
+		return c.stats.Snapshot()
 	}
 	return ports.Stats{}
 }
@@ -203,7 +197,8 @@ func (h *tsHandle) accept(l net.Listener, tunnel bool) {
 func (h *tsHandle) serve(c net.Conn, tunnel bool) {
 	p := &tsProbe{Conn: c, start: time.Now(), decided: tunnel}
 	timer := time.AfterFunc(30*time.Second, func() { c.Close() })
-	sc, uid, err := h.hs.Handshake(p)
+	users := h.snapshot()
+	sc, uid, err := users.hs.Handshake(p)
 	if !timer.Stop() || !h.admitted.Load() {
 		return
 	}
@@ -214,10 +209,11 @@ func (h *tsHandle) serve(c net.Conn, tunnel bool) {
 		return
 	}
 	p.pass()
-	u := h.users[uid]
-	if u == nil {
+	u := users.byUID[uid]
+	if !h.acquire(uid, u) {
 		return
 	}
+	defer u.sessions.Done()
 	select {
 	case h.sessions <- struct{}{}:
 		defer func() { <-h.sessions }()
@@ -225,7 +221,9 @@ func (h *tsHandle) serve(c net.Conn, tunnel bool) {
 		return
 	}
 	s := mux.Server(sc)
-	ctx, cancel := context.WithCancel(h.ctx)
+	stop := context.AfterFunc(u.ctx, func() { _ = s.Close() })
+	defer stop()
+	ctx, cancel := context.WithCancel(u.ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
@@ -256,25 +254,26 @@ func (h *tsHandle) acceptQUIC() {
 		if err != nil {
 			return
 		}
-		u := h.users[id]
-		if u == nil || !h.admitted.Load() {
+		u := h.snapshot().byUID[id.UID]
+		if u == nil || u.ctx != id.Lifetime || !h.acquire(id.UID, u) {
 			h.udp.Release(qc)
 			continue
 		}
 		select {
 		case h.sessions <- struct{}{}:
-			h.wg.Go(func() { defer func() { <-h.sessions }(); h.serveQUIC(qc, u) })
+			h.wg.Go(func() { defer u.sessions.Done(); defer func() { <-h.sessions }(); h.serveQUIC(qc, u) })
 		default:
+			u.sessions.Done()
 			h.udp.Release(qc)
 		}
 	}
 }
-func (h *tsHandle) serveQUIC(qc *quic.Conn, u *traffic.Counter) {
+func (h *tsHandle) serveQUIC(qc *quic.Conn, u *tsUser) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer h.udp.Release(qc)
 	slots := make(chan struct{}, h.s.MaxStreams)
-	ctx, cancel := context.WithCancel(h.ctx)
+	ctx, cancel := context.WithCancel(u.ctx)
 	defer cancel()
 	for {
 		st, err := qc.AcceptStream(ctx)
@@ -298,7 +297,7 @@ func (h *tsHandle) serveQUIC(qc *quic.Conn, u *traffic.Counter) {
 		}
 	}
 }
-func (h *tsHandle) proxy(ctx context.Context, c net.Conn, kind byte, header io.Reader, u *traffic.Counter) {
+func (h *tsHandle) proxy(ctx context.Context, c net.Conn, kind byte, header io.Reader, u *tsUser) {
 	dial := func(ctx context.Context, network string, ep access.Endpoint) (net.Conn, error) {
 		limited, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -317,7 +316,7 @@ func (h *tsHandle) proxy(ctx context.Context, c net.Conn, kind byte, header io.R
 		if err != nil {
 			return
 		}
-		relay.Join(ctx, traffic.Conn(c, &h.total, u), t)
+		relay.Join(ctx, traffic.Conn(u.stream(ctx, c), &h.total, u.stats), t)
 	case mux.KindExpose:
 		// This profile publishes no reverse services. tsudoku/1 requires
 		// an explicit refusal for each well-formed name on a tsumux stream.
@@ -351,8 +350,10 @@ func (h *tsHandle) proxy(ctx context.Context, c net.Conn, kind byte, header io.R
 		if !valid() {
 			return
 		}
-		p := traffic.Packet(&tsPacket{Conn: c}, &h.total, u)
+		lifetime, cancel := context.WithCancel(ctx)
+		defer cancel()
+		p := traffic.Packet(&tsPacket{Conn: c, ctx: lifetime, cancel: cancel, user: u}, &h.total, u.stats)
 		defer p.Close()
-		_ = relay.Packets(ctx, p, func(ctx context.Context, dst access.Endpoint) (net.Conn, error) { return dial(ctx, "udp", dst) }, 60*time.Second)
+		_ = relay.BestEffortPackets(ctx, p, func(ctx context.Context, dst access.Endpoint) (net.Conn, error) { return dial(ctx, "udp", dst) }, 60*time.Second)
 	}
 }
