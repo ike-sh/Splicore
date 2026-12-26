@@ -14,6 +14,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/snell"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/trojan"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/trusttunnel"
+	"github.com/ike-sh/Splicore/internal/splicore/protocol/tsudoku"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/tuic"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/vless"
 	"github.com/ike-sh/Splicore/internal/splicore/protocol/vmess"
@@ -21,12 +22,12 @@ import (
 
 func NativeCore() (*Protocols, *Engines, *Exporters, error) {
 	protocols := []ports.Protocol{snell.Module{Version: 4}, snell.Module{Version: 5}, snell.Module{Version: 6}, hysteria2.Module{}, tuic.Module{}, vless.Module{Security: vless.Plain}, vless.Module{Security: vless.TLS}, vless.Module{Security: vless.Reality}}
-	protocols = append(protocols, mieru.Module{}, shadowsocks.Module{Edition: "2017"}, shadowsocks.Module{Edition: "2022"}, trojan.Module{}, vmess.Module{}, anytls.Module{}, naive.Module{}, trusttunnel.Module{}, proxy.SOCKS5Inbound{}, proxy.HTTPInbound())
+	protocols = append(protocols, mieru.Module{}, shadowsocks.Module{Edition: "2017"}, shadowsocks.Module{Edition: "2022"}, trojan.Module{}, vmess.Module{}, anytls.Module{}, tsudoku.Module{}, naive.Module{}, trusttunnel.Module{}, proxy.SOCKS5Inbound{}, proxy.HTTPInbound())
 	p, e := NewProtocols(protocols...)
 	if e != nil {
 		return nil, nil, nil, e
 	}
-	n, e := native.NewEngine(native.SnellCompiler{}, native.Hysteria2Compiler{}, native.TUICCompiler{}, native.VLESSCompiler{}, native.MieruCompiler{}, native.NewShadowsocksCompiler(), native.TrojanCompiler{}, native.NewVMessCompiler(), native.AnyTLSCompiler{}, native.NaiveCompiler{}, native.TrustTunnelCompiler{}, native.SOCKS5Compiler{}, native.HTTPCompiler{})
+	n, e := native.NewEngine(native.SnellCompiler{}, native.Hysteria2Compiler{}, native.TUICCompiler{}, native.VLESSCompiler{}, native.MieruCompiler{}, native.NewShadowsocksCompiler(), native.TrojanCompiler{}, native.NewVMessCompiler(), native.AnyTLSCompiler{}, native.TSudokuCompiler{}, native.NaiveCompiler{}, native.TrustTunnelCompiler{}, native.SOCKS5Compiler{}, native.HTTPCompiler{})
 	if e != nil {
 		return nil, nil, nil, e
 	}
@@ -73,6 +74,7 @@ func NativeCore() (*Protocols, *Engines, *Exporters, error) {
 		}
 		if d.Target == ports.URI {
 			mapping[hysteria2.Key()] = exporter.Hysteria2{Target: d.Target}
+			mapping[tsudoku.Key()] = exporter.TSudoku{}
 			mapping[naive.Key()] = exporter.Naive{Target: d.Target}
 			mapping[trusttunnel.Key()] = exporter.TrustTunnel{Target: d.Target}
 		}

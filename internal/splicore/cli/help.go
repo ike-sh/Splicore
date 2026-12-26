@@ -20,6 +20,9 @@ Usage:
   splicore doctor [--config <bootstrap>]   Passive diagnostics
   splicore key init --file <master.key>    Provision a new private vault key
   splicore vlessenc [--auth x25519|mlkem768] Generate VLESS Encryption key pair
+  splicore tsudoku keygen                  Generate a private key, public key and user credential
+  splicore tsudoku client --server <host:port> --server-key <public-key>
+    [--udp on|off|force] [--name <label>]   Generate a fresh client identity and secret URI
   splicore wireguard <operation>           Manage standard WireGuard endpoints
   splicore wireguard update --tag <tag> --revision <n>
     [--listen-port <port>] [--mtu <mtu>] [--address <CIDR> ...] or --file <patch.json>
@@ -60,7 +63,7 @@ func help(args []string, out, errOut io.Writer) int {
 	}
 	if len(args) == 2 {
 		switch args[1] {
-		case "version", "check", "validate", "run", "stop", "status", "doctor", "capabilities", "key", "vlessenc", "wireguard", "inbound", "node", "outbound", "local-inbound", "local-binding", "route", "client", "network", "route-rule", "rule-set", "policy", "dns", "tun", "provider", "ruleset-provider", "service", "state", "package", "support-bundle":
+		case "version", "check", "validate", "run", "stop", "status", "doctor", "capabilities", "key", "vlessenc", "tsudoku", "wireguard", "inbound", "node", "outbound", "local-inbound", "local-binding", "route", "client", "network", "route-rule", "rule-set", "policy", "dns", "tun", "provider", "ruleset-provider", "service", "state", "package", "support-bundle":
 		default:
 			_, _ = fmt.Fprintln(errOut, "unknown help topic; use splicore help")
 			return 1

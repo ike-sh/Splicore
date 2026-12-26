@@ -143,6 +143,16 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
     if hosted:
         required.add('internal/splicore/streamtransport/hysteria/' + SYMLINK_TEST)
         if target == 'linux-amd64':
+            ts = 'internal/splicore/engine/native/TestTSudoku'
+            required.update({ts + 'AdmissionAndRollback', ts + 'NegativeAndShutdown',
+                             ts + 'NativeLoopback', ts + 'ReferenceInterop', ts + 'ConcurrentRouting',
+                             ts + 'Fallback', 'internal/splicore/cli/TestTSudokuOfflineProvisioning',
+                             'internal/splicore/protocol/tsudoku/TestTSudokuLinksAndCredentials'})
+            for mode in ('off', 'on', 'force', 'httpht'):
+                required.add(f'{ts}NativeLoopback/{mode}')
+                for side in ('reference-client', 'reference-server'):
+                    for family in ('ipv4', 'ipv6'):
+                        required.add(f'{ts}ReferenceInterop/{side}/{mode}/{family}')
             required.update({
                 'internal/splicore/domain/endpoint/TestManagedWireGuardPeerValidation',
                 'internal/splicore/networkruntime/TestManagedWireGuardPeerRuleSurvivesRotation',
@@ -150,6 +160,7 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
             })
             if profile != 'default':
                 required.update({
+                    'internal/splicore/application/TestTSudokuManagedRecovery',
                     'internal/splicore/cli/TestManagedWireGuardControlAndRecovery',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardTenLivePeers',
                     'internal/splicore/wireguardendpoint/TestManagedWireGuardCommitIsolation',

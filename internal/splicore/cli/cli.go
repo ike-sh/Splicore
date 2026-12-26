@@ -40,6 +40,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer, deps Depende
 	if args[0] == "vlessenc" {
 		return vlessEncryptionCLI(args[1:], out, errOut)
 	}
+	if args[0] == "tsudoku" {
+		return tsudokuCLI(args[1:], out, errOut)
+	}
 	if args[0] == "wireguard" {
 		return wireGuardCLI(ctx, args[1:], out, errOut, deps)
 	}

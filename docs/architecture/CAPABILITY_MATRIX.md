@@ -17,6 +17,7 @@ of a profile is limited to its tested behavior and peers. [Release notes](https:
 | TUIC v5 | TCP / UDP | QUIC/TLS and UUID/password |
 | VLESS flow-none | TCP / XUDP | Plain/TLS/REALITY; optional native VLESS Encryption |
 | VLESS Vision | TCP only | Raw TLS 1.3, REALITY, or enabled VLESS Encryption. XHTTP H3 requires Encryption |
+| [tsudoku/1](../protocol/TSUDOKU.md) | TCP / UDP | Native tsudoku v2.0.0, tsumux, QUIC and HTTPHT (experimental) |
 | AnyTLS v2/v1 | TCP / UoT2 | Mandatory TLS/password; TCP session reuse |
 | Mieru | TCP / UDP | Embedded TCP/UDP library transport |
 | Trojan standard | TCP / UDP | TLS/password |

@@ -8,7 +8,7 @@ import (
 	"github.com/ike-sh/Splicore/internal/splicore/domain/secret"
 )
 
-// PrivateKeyPayload is server key material, separate from client authentication.
+// PrivateKeyPayload holds private key material owned by a server or an outbound node.
 // The algorithm is bounded; protocol adapters own derivation and usage.
 type PrivateKeyPayload struct {
 	Algorithm string

@@ -41,6 +41,8 @@ func (NodeExport) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte("NodeExpor
 func credentialInput(c access.Credential) nodeimport.Credential {
 	input := nodeimport.Credential{Kind: c.Kind}
 	switch p := c.Payload.(type) {
+	case access.PrivateKeyPayload:
+		input.Value = p.Material.Reveal()
 	case access.PSKPayload:
 		input.Value = p.Key.Reveal()
 	case access.PasswordPayload:
@@ -135,7 +137,7 @@ func (s *Service) ExportNodes(ctx context.Context, r NodeExportRequest) (NodeExp
 			}
 			profile.UDPPayload = options.Flow != vless.Vision
 		}
-		if n.Protocol.Protocol == "socks5" || n.Protocol.Protocol == "http" {
+		if n.Protocol.Protocol == "socks5" || n.Protocol.Protocol == "http" || n.Protocol.Protocol == "tsudoku" {
 			if n.Protocol.Protocol == "socks5" {
 				options, err := proxy.Decode(n.Options.Data)
 				if err != nil {

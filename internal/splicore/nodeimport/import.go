@@ -23,6 +23,7 @@ import (
 	ssm "github.com/ike-sh/Splicore/internal/splicore/protocol/shadowsocks"
 	trm "github.com/ike-sh/Splicore/internal/splicore/protocol/trojan"
 	ttm "github.com/ike-sh/Splicore/internal/splicore/protocol/trusttunnel"
+	tsm "github.com/ike-sh/Splicore/internal/splicore/protocol/tsudoku"
 	tm "github.com/ike-sh/Splicore/internal/splicore/protocol/tuic"
 	vm "github.com/ike-sh/Splicore/internal/splicore/protocol/vless"
 	vmm "github.com/ike-sh/Splicore/internal/splicore/protocol/vmess"
@@ -234,6 +235,14 @@ func ParseURI(raw string) (Candidate, error) {
 			Options:  client.Options{Schema: 1, Data: options}}
 		pair, _ := json.Marshal(map[string]string{"username": value.Credentials.Username.Reveal(), "password": value.Credentials.Password.Reveal()})
 		c.Credential = Credential{Kind: access.UsernamePassword, Value: string(pair)}
+	case "tsudoku", "sudoku":
+		v, err := tsm.ParseURI(raw)
+		if err != nil {
+			return c, err
+		}
+		options, _ := json.Marshal(v.Options)
+		c.Node = client.RemoteNode{Name: v.Name, Protocol: tsm.Key(), Endpoint: v.Endpoint, Transport: client.Transport{Kind: v.Options.Carrier()}, Security: client.Security{Kind: "none"}, Options: client.Options{Schema: 1, Data: options}}
+		c.Credential = Credential{Kind: access.PrivateKey, Value: v.PrivateKey.Reveal()}
 	case "anytls":
 		v, err := atm.ParseURI(raw)
 		if err != nil {
