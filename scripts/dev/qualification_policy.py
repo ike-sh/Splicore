@@ -149,9 +149,15 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
                              ts + 'Fallback', ts + 'LiveUsers', ts + 'PartialDatagramTimeout',
                              ts + 'UDPTargetIsolation', ts + 'OversizedReply', ts + 'SharedBandwidth', ts + 'BandwidthCancellation',
                              'protocol/tsudoku/session/TestTSudokuReplayAcrossUserChanges',
+                             'protocol/tsudoku/httpht/TestTSudokuHTTPHTLateRequests',
                              'internal/splicore/protocol/tsudoku/TestTSudokuBandwidthSettings',
                              'internal/splicore/cli/TestTSudokuOfflineProvisioning',
+                             'internal/splicore/protocol/tsudoku/TestTSudokuLinkEndpoints',
                              'internal/splicore/protocol/tsudoku/TestTSudokuLinksAndCredentials'})
+            links = 'internal/splicore/nodeimport/TestTSudokuReferenceLinks'
+            required.add(links)
+            for case in ('guide', 'installer', 'http', 'h3-ipv6', 'dial-override'):
+                required.add(f'{links}/{case}')
             for mode in ('off', 'on', 'force', 'httpht'):
                 required.add(f'{ts}NativeLoopback/{mode}')
                 required.add(f'{ts}LiveUsers/{mode}')
@@ -169,6 +175,7 @@ def required_behaviors(target, profile, *, hosted, policy, gates):
             if profile != 'default':
                 required.update({
                     'internal/splicore/application/TestTSudokuManagedRecovery',
+                    'internal/splicore/application/TestTSudokuHTTPHTLinkRecovery',
                     'internal/splicore/application/TestTSudokuBindingTransactions',
                     'internal/splicore/application/TestTSudokuUserCapacity',
                     'internal/splicore/cli/TestManagedWireGuardControlAndRecovery',

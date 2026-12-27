@@ -94,7 +94,7 @@ func ParseServer(raw string) (access.Endpoint, error) {
 	h, p, err := net.SplitHostPort(raw)
 	n, e := strconv.ParseUint(p, 10, 16)
 	a := access.Endpoint{Host: h, Port: uint16(n)}
-	if err != nil || e != nil || a.Validate() != nil {
+	if err != nil || e != nil || net.JoinHostPort(h, p) != raw || a.Validate() != nil {
 		return access.Endpoint{}, invalid()
 	}
 	return a, nil

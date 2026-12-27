@@ -144,6 +144,17 @@ options use `server_key`, `udp_mode`, `conns` (1–16, default 2), `low_entropy`
 `force`. Outer security is `none` because authentication belongs to tsudoku.
 The URI carries a private key and requires explicit secret export.
 
+The upstream client's `listen` option describes its local proxy. Import checks
+the address and reports `notice: "client_listen_ignored"` in the preview.
+The address is omitted from the saved node and subsequent exports. Configure
+a local binding separately if needed. Routing, DNS and reverse service options
+such as `mode=pac`, `rules`, `dns` and `expose` remain unsupported in links.
+
+For an enabled HTTPHT link without a server address, the importer uses the
+host and port from `httpht.host`. The default port is 80 for HTTP and 443 for
+HTTPS. An explicit server address takes precedence for dialing. The HTTPHT URL
+still determines the request host, TLS server name and path prefix.
+
 Set server `httpht` to `true` to accept HTTPHT on the same TCP port. A client
 with `--httpht http://vpn.example.org:443/path` carries both payload types
 inside HTTPHT. HTTPS requires a trusted TLS frontend. HTTPHT with `force`

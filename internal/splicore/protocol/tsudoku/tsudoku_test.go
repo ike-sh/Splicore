@@ -102,3 +102,57 @@ func TestTSudokuBandwidthSettings(t *testing.T) {
 		t.Fatal("silently ignored bandwidth")
 	}
 }
+
+func TestTSudokuLinkEndpoints(t *testing.T) {
+	_, pub := session.GenerateKey()
+	k, _ := session.GenerateKey()
+	base := "sudoku://" + pub + ":" + k + "@"
+	httpht := func(host string) string {
+		data, _ := json.Marshal(httpConfig{Enable: true, Host: host})
+		return "httpht=" + url.QueryEscape(string(data))
+	}
+	for _, tc := range []struct {
+		query string
+		want  access.Endpoint
+	}{
+		{"example.org:81?listen=" + url.QueryEscape(`"[::1]:1080"`), access.Endpoint{Host: "example.org", Port: 81}},
+		{"?" + httpht("https://[2001:db8::2]/path") + "&listen=localhost:1080", access.Endpoint{Host: "2001:db8::2", Port: 443}},
+		{"?" + httpht("http://127.0.0.1:8080/dir%20one") + "&listen=:1080", access.Endpoint{Host: "127.0.0.1", Port: 8080}},
+	} {
+		got, err := ParseURI(base + tc.query)
+		if err != nil || got.Endpoint != tc.want || !got.IgnoredListen {
+			t.Fatal("invalid local option or derived endpoint", err)
+		}
+		link, err := EncodeURI(got)
+		if err != nil || strings.Contains(link, "listen") {
+			t.Fatal("client-local option in exported URI")
+		}
+		again, err := ParseURI(link)
+		if err != nil || again.Endpoint != got.Endpoint || again.Options != got.Options || again.IgnoredListen {
+			t.Fatal("canonical export changed the destination")
+		}
+	}
+	for i, suffix := range []string{
+		"", "?listen=localhost:1080", "?httpht=" + url.QueryEscape(`{"enable":false}`),
+		"?" + httpht(""), "?" + httpht("http://example.org") + "&udp=force",
+		"?" + httpht("https://user:secret@cdn.example.org"), "?" + httpht("https://host:"),
+		"?" + httpht("https://host:0"), "?" + httpht("https://host:65536"),
+		"?" + httpht("https://host/#x"), "?" + httpht("https://host/?x=y"),
+		"?" + httpht("ftp://host/path"), "?" + httpht("https://[::1%25eth0]:443"),
+		"?" + httpht("https://[not-ipv6]:443"), "?" + httpht("https://2001:db8::1:443"),
+		"bad?" + httpht("https://valid.example"), ":443?" + httpht("https://valid.example"),
+		"host:0?" + httpht("https://valid.example"), "?" + httpht("https://host") + "&" + httpht("https://other"),
+	} {
+		if _, err := ParseURI(base + suffix); err == nil || strings.Contains(err.Error(), k) {
+			t.Fatal("invalid or sensitive HTTPHT link", i)
+		}
+	}
+	for i, listen := range []string{"", "null", "false", "localhost", ":0", ":65536", "127.0.0.1:-1", "127.0.0.1:80\n", "a:8:9", "user@host:80", "http://host:80", `"host:80"x`, "[invalid]:443"} {
+		if _, err := ParseURI(base + "server.example:443?listen=" + url.QueryEscape(listen)); err == nil || strings.Contains(err.Error(), k) {
+			t.Fatal("invalid or sensitive listen option", i)
+		}
+	}
+	if _, err := ParseURI(base + "server.example:443?listen=:80&listen=:81"); err == nil {
+		t.Fatal("duplicate listen option")
+	}
+}

@@ -6,7 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,14 @@ import (
 )
 
 func TestTSudokuManagedRecovery(t *testing.T) {
+	testTSudokuManagedRecovery(t, false)
+}
+
+func TestTSudokuHTTPHTLinkRecovery(t *testing.T) {
+	testTSudokuManagedRecovery(t, true)
+}
+
+func testTSudokuManagedRecovery(t *testing.T, web bool) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "state", "state.db")
 	s, store := setupProtocols(t, path, nil, registry.NativeCore)
@@ -42,7 +53,11 @@ func TestTSudokuManagedRecovery(t *testing.T) {
 	k, _ := session.GenerateKey()
 	key, _ := session.Credential(k)
 	ep := access.Endpoint{Host: "127.0.0.1", Port: freePort(t)}
-	doc, _ := json.Marshal(map[string]any{"schema": 1, "name": "tsudoku-native", "listener": ep, "display_endpoint": ep, "private_key": sk, "settings": map[string]any{}, "users": []any{map[string]any{"account_name": "independent", "key": key}}})
+	settings := map[string]any{}
+	if web {
+		settings["httpht"] = true
+	}
+	doc, _ := json.Marshal(map[string]any{"schema": 1, "name": "tsudoku-native", "listener": ep, "display_endpoint": ep, "private_key": sk, "settings": settings, "users": []any{map[string]any{"account_name": "independent", "key": key}}})
 	plan, e := s.PlanCreation(ctx, "tsudoku", doc)
 	if e != nil {
 		t.Fatal("plan", e)
@@ -54,9 +69,18 @@ func TestTSudokuManagedRecovery(t *testing.T) {
 	if _, e = s.ExportClient(ctx, result.InboundID, application.ExportRequest{Format: ports.URI, BindingID: result.Bindings[0].BindingID}); e == nil {
 		t.Fatal("server exported client private key")
 	}
-	link := "sudoku://" + pub + ":" + k + "@127.0.0.1:" + fmt.Sprint(ep.Port) + "?mode=global&udp=on#managed"
-	preview := managementApply(t, s, application.ManagementRequest{Operation: "import", InputFormat: "uri", Content: link, GenerateOutbounds: true})
-	if len(preview.Entries) != 1 {
+	base := "sudoku://" + pub + ":" + k + "@"
+	addr := "127.0.0.1:" + fmt.Sprint(ep.Port)
+	link := base + addr + "?mode=global&udp=on#managed"
+	input, notice := link, ""
+	if web {
+		ht := url.QueryEscape(`{"enable":true,"host":"http://` + addr + `/prefix"}`)
+		input = base + "?httpht=" + ht + "&listen=127.0.0.1:1080#managed"
+		link = base + addr + "?httpht=" + ht + "&mode=global&udp=on#managed"
+		notice = "client_listen_ignored"
+	}
+	preview := managementApply(t, s, application.ManagementRequest{Operation: "import", InputFormat: "uri", Content: input, GenerateOutbounds: true})
+	if len(preview.Entries) != 1 || preview.Entries[0].Notice != notice {
 		t.Fatal("unexpected import preview")
 	}
 	node := preview.Entries[0].ID
@@ -67,12 +91,12 @@ func TestTSudokuManagedRecovery(t *testing.T) {
 			selected = out.ID
 		}
 	}
-	if e != nil || selected == "" {
-		t.Fatal("missing outbound", e)
+	if e != nil || selected == "" || len(status.State.LocalInbounds) != 0 {
+		t.Fatal("missing outbound or unexpected listener", e)
 	}
 	sanitized, _ := json.Marshal([]any{preview, status})
-	if bytes.Contains(sanitized, []byte(k)) {
-		t.Fatal("preview or status leaked private key")
+	if bytes.Contains(sanitized, []byte(k)) || bytes.Contains(sanitized, []byte("127.0.0.1:1080")) {
+		t.Fatal("preview or status leaked private key or local listener")
 	}
 	local := freePort(t)
 	addLocal(t, s, local, selected)
@@ -135,8 +159,9 @@ func TestTSudokuManagedRecovery(t *testing.T) {
 		}
 	}
 	mutate(false)
-	if transfer(local, echo, []byte("revoked")) == nil {
-		t.Fatal("disabled user admitted")
+	var timeout net.Error
+	if err := transfer(local, echo, []byte("revoked")); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+		t.Fatal("disabled user was not promptly rejected", err)
 	}
 	mutate(true)
 	check()

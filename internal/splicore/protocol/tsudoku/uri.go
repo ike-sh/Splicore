@@ -23,6 +23,8 @@ type URI struct {
 	Endpoint   access.Endpoint
 	Options    ClientOptions
 	PrivateKey secret.Value
+	// A client-local listener is never part of a remote node or its export.
+	IgnoredListen bool `json:"-"`
 }
 
 func (URI) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte("TSudokuURI{[REDACTED]}")) }
@@ -42,6 +44,27 @@ func (v URI) validate() error {
 	}
 	return nil
 }
+
+// v2.0.0 permits a separate dial address for HTTPHT. Only an absent
+// server address can inherit the HTTP origin, never a malformed explicit one.
+func linkEndpoint(server, web string) (access.Endpoint, error) {
+	if server != "" {
+		return ParseServer(server)
+	}
+	u, err := webURL(web)
+	if err != nil {
+		return access.Endpoint{}, invalid()
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return ParseServer(net.JoinHostPort(u.Hostname(), port))
+}
+
 func ParseURI(raw string) (URI, error) {
 	if len(raw) > maxLink || !utf8.ValidString(raw) || strings.ContainsAny(raw, "\x00\r\n") {
 		return URI{}, invalid()
@@ -50,9 +73,8 @@ func ParseURI(raw string) (URI, error) {
 	if err != nil || u.Scheme != "sudoku" && u.Scheme != "tsudoku" || u.User == nil || u.Path != "" || u.Opaque != "" {
 		return URI{}, invalid()
 	}
-	ep, err := ParseServer(u.Host)
 	k, ok := u.User.Password()
-	if err != nil || !ok {
+	if !ok {
 		return URI{}, invalid()
 	}
 	q, err := url.ParseQuery(u.RawQuery)
@@ -66,16 +88,27 @@ func ParseURI(raw string) (URI, error) {
 		}
 		val := values[0]
 		switch key {
-		case "udp", "mode":
+		case "udp", "mode", "listen":
 			if strings.HasPrefix(val, "\"") {
 				if json.Unmarshal([]byte(val), &val) != nil {
 					return URI{}, invalid()
 				}
 			}
-			if key == "udp" {
+			switch key {
+			case "udp":
 				o.UDP = val
-			} else if val != "global" {
-				return URI{}, invalid()
+			case "mode":
+				if val != "global" {
+					return URI{}, invalid()
+				}
+			case "listen":
+				// A wildcard bind may omit the host. Validate syntax only.
+				if strings.HasPrefix(val, ":") {
+					val = "0.0.0.0" + val
+				}
+				if _, err := ParseServer(val); err != nil {
+					return URI{}, invalid()
+				}
 			}
 		case "padding-rate":
 			err = json.Unmarshal([]byte(val), &o.PaddingRate)
@@ -104,7 +137,11 @@ func ParseURI(raw string) (URI, error) {
 			return URI{}, invalid()
 		}
 	}
-	v := URI{Name: u.Fragment, Endpoint: ep, Options: o, PrivateKey: secret.New(k)}
+	ep, err := linkEndpoint(u.Host, o.HTTPHT)
+	if err != nil {
+		return URI{}, invalid()
+	}
+	v := URI{Name: u.Fragment, Endpoint: ep, Options: o, PrivateKey: secret.New(k), IgnoredListen: q.Has("listen")}
 	if v.validate() != nil {
 		return URI{}, invalid()
 	}

@@ -142,3 +142,54 @@ func TestH3(t *testing.T) {
 		t.Fatalf("pull: %v", err)
 	}
 }
+
+// The first push can fail authentication and close the carrier before
+// pull 0 arrives. Neither it nor an in-flight push may reopen that session.
+func TestTSudokuHTTPHTLateRequests(t *testing.T) {
+	ht := NewServer("key", nil)
+	defer ht.Close()
+	srv := httptest.NewServer(ht)
+	defer srv.Close()
+	client := srv.Client()
+	client.Timeout = 3 * time.Second
+	sid := [16]byte{1}
+	post := func(kind byte, seq uint32) int {
+		t.Helper()
+		tok := token{sid: sid, kind: kind, seq: seq}.encode(ht.key)
+		resp, err := client.Post(srv.URL+"/"+tok, "", bytes.NewReader([]byte("hello")))
+		if err != nil {
+			t.Fatal("HTTPHT request failed")
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if post(kindPush, 0) != http.StatusOK {
+		t.Fatal("first push rejected")
+	}
+	c, err := ht.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if post(kindPull, 0) != http.StatusNotFound || post(kindPush, 1) != http.StatusNotFound {
+		t.Fatal("late request reopened closed carrier")
+	}
+	if len(ht.accepts) != 0 {
+		t.Fatal("unexpected second admission")
+	}
+	// Churn past the bounded history without filling the active backlog.
+	for i := range backlog + 1 {
+		sid[0]++
+		if post(kindPush, 0) != http.StatusOK {
+			t.Fatal("new session rejected", i)
+		}
+		c, err := ht.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	if post(kindPull, 0) != http.StatusNotFound || len(ht.retired) != backlog {
+		t.Fatal("closed session history did not rotate")
+	}
+}
