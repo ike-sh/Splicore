@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"sync"
 	"time"
 )
@@ -30,9 +31,13 @@ type Server struct {
 	fallback http.Handler
 	mu       sync.Mutex
 	conns    map[[16]byte]*serverConn
-	accepts  chan net.Conn
-	done     chan struct{}
-	once     sync.Once
+	// The initial pull and pushes race each other. Remember only IDs, not
+	// buffers or timers, for the last backlog closed connections.
+	retired     [][16]byte
+	nextRetired int
+	accepts     chan net.Conn
+	done        chan struct{}
+	once        sync.Once
 }
 
 // NewServer takes the server public key as configured on clients, and
@@ -88,8 +93,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c.idle.Reset(idle)
-	defer c.idle.Reset(idle)
+	c.resetIdle()
+	defer c.resetIdle()
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Type", "application/octet-stream")
@@ -117,7 +122,7 @@ func (s *Server) conn(sid [16]byte, first bool, remote string) *serverConn {
 		return nil
 	default:
 	}
-	if c := s.conns[sid]; c != nil || !first || len(s.conns) >= backlog {
+	if c := s.conns[sid]; c != nil || !first || len(s.conns) >= backlog || slices.Contains(s.retired, sid) {
 		return c
 	}
 	c := &serverConn{
@@ -300,6 +305,14 @@ func (c *serverConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (c *serverConn) resetIdle() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.idle.Reset(idle)
+	}
+}
+
 func (c *serverConn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -307,9 +320,16 @@ func (c *serverConn) Close() error {
 		c.closed = true
 		close(c.done)
 		c.idle.Stop()
-		c.s.mu.Lock()
-		delete(c.s.conns, c.sid)
-		c.s.mu.Unlock()
+		s := c.s
+		s.mu.Lock()
+		delete(s.conns, c.sid)
+		if len(s.retired) < backlog {
+			s.retired = append(s.retired, c.sid)
+		} else {
+			s.retired[s.nextRetired] = c.sid
+			s.nextRetired = (s.nextRetired + 1) % backlog
+		}
+		s.mu.Unlock()
 	}
 	return nil
 }

@@ -40,6 +40,7 @@ func (Credential) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte("[REDACTED
 type Candidate struct {
 	Engine     string            `json:"engine,omitempty"` // import annotation only; never selects a runtime
 	Origin     string            `json:"-"`                // assigned only by parser, never by import JSON
+	Notice     string            `json:"-"`                // fixed preview code, never persisted
 	Key        string            `json:"key,omitempty"`
 	Node       client.RemoteNode `json:"node"`
 	Credential Credential        `json:"credential"`
@@ -239,6 +240,9 @@ func ParseURI(raw string) (Candidate, error) {
 		v, err := tsm.ParseURI(raw)
 		if err != nil {
 			return c, err
+		}
+		if v.IgnoredListen {
+			c.Notice = "client_listen_ignored"
 		}
 		options, _ := json.Marshal(v.Options)
 		c.Node = client.RemoteNode{Name: v.Name, Protocol: tsm.Key(), Endpoint: v.Endpoint, Transport: client.Transport{Kind: v.Options.Carrier()}, Security: client.Security{Kind: "none"}, Options: client.Options{Schema: 1, Data: options}}

@@ -48,6 +48,7 @@ type DiffEntry struct {
 	ID         identity.ID `json:"id,omitempty"`
 	Index      int         `json:"index,omitempty"`
 	Change     string      `json:"change"`
+	Notice     string      `json:"notice,omitempty"`
 	References int         `json:"references,omitempty"`
 }
 type ManagementPreview struct {
@@ -436,7 +437,7 @@ func (s *Service) diffNodes(ctx context.Context, p *managementPlan, parsed nodei
 		valid++
 		if prior, ok := seen[key]; ok {
 			if sameCredential(prior, cred) {
-				p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: "Unchanged", Index: i + 1, Change: "exact_duplicate"})
+				p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: "Unchanged", Index: i + 1, Change: "exact_duplicate", Notice: candidate.Notice})
 			} else {
 				p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: "Conflict", Index: i + 1, Change: "ambiguous_identity"})
 				p.preview.Applicable = false
@@ -499,7 +500,7 @@ func (s *Service) diffNodes(ctx context.Context, p *managementPlan, parsed nodei
 							return e
 						}
 						if sameCredential(stored, cred) {
-							p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: "Unchanged", ID: old.ID, Index: i + 1, Change: "existing_manual_duplicate"})
+							p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: "Unchanged", ID: old.ID, Index: i + 1, Change: "existing_manual_duplicate", Notice: candidate.Notice})
 							duplicate = true
 							break
 						}
@@ -532,7 +533,7 @@ func (s *Service) diffNodes(ctx context.Context, p *managementPlan, parsed nodei
 				p.state.Outbounds = append(p.state.Outbounds, o)
 			}
 		}
-		p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: kind, ID: n.ID, Index: i + 1, Change: change})
+		p.preview.Entries = append(p.preview.Entries, DiffEntry{Kind: kind, ID: n.ID, Index: i + 1, Change: change, Notice: candidate.Notice})
 	}
 	if owner != nil {
 		removed := 0
